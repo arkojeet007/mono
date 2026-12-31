@@ -14,7 +14,12 @@
 mod agent;
 mod args;
 mod doctor;
+mod facts;
+#[cfg(test)]
+mod fake_koru;
 mod root;
+#[cfg(test)]
+mod running_store;
 mod serve;
 mod store;
 

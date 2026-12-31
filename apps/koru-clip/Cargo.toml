@@ -34,4 +34,6 @@ uuid.workspace = true
 [dev-dependencies]
 # Only to hold the helper's Agent endpoint to the Agent's own rule.
 koru-agent = { path = "../koru-agent" }
+# Only to write a system document's purge event in the helper's Koru fake.
+loro.workspace = true
 tempfile.workspace = true

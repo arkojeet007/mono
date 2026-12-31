@@ -8,6 +8,7 @@
 //!   arrives.
 //! - [`page`]: the clip's page, built by the reader's web entry, and the
 //!   Web clips page it goes under.
+//! - [`lookup`]: the one lookup rule, which decides where a clip is (D42).
 //! - [`publish`]: both published through the Store's batch import, always
 //!   asking for both or neither.
 //!
@@ -18,6 +19,7 @@
 pub mod assembly;
 pub mod contract;
 pub mod frame;
+pub mod lookup;
 pub mod page;
 pub mod publish;
 

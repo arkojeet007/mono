@@ -2,25 +2,35 @@
 
 //! One port, one attempt (`web-clip-v1` §2): `hello`, then a save.
 //!
-//! **Slice 1, Increment 1: the ordinary case on a warm Koru.** What later
-//! increments add is marked where it goes: the lookup rule at `hello` and the
-//! read-back (4), Open and Undo (6), a Koru that is not running (7), and
-//! Cancel after the send (9). Until then nothing this helper cannot prove is
-//! ever answered **Saved**.
+//! [`serve`] reaches Koru: the Agent, the gateway, and the Store endpoint the
+//! publication is pinned to. [`converse`] is the rest, against the Store's
+//! ports, so that every answer can be tested against a fake:
+//!
+//! - **At `hello`,** a clip that names a destination is looked up by the one
+//!   lookup rule (D42), and so is every `recheck`. Only row 10 goes on to a
+//!   save.
+//! - **After `document_exists`,** the read-back follows the same rule.
+//!
+//! What later increments add is marked where it goes: Open and Undo (6), a
+//! Koru that is not running (7), and Cancel after the send (9). Nothing this
+//! helper cannot prove is ever answered **Saved**.
 
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 use clip::assembly::{Assembly, Capture};
+use clip::contract::Cause;
 use clip::contract::{
     self, Code, FromExtension, FromHelper, Hello, Missing, MissingReason, PROTOCOL, Purpose, Ready,
     ReadyState, RecheckAnswer, Rechecked, Saved, WorkspaceRef,
 };
 use clip::frame::{self, FrameError};
-use clip::publish::{self, Outcome};
-use koru_core::ids::WorkspaceId;
+use clip::lookup::{Destination, Facts, Lookup, Row};
+use clip::publish::{self, Outcome, STORE_CALL, Store};
+use koru_core::ids::{DocumentId, WorkspaceId};
 
 use crate::agent;
+use crate::facts::{Placed, StoreFacts};
 use crate::root::Root;
 
 /// How long the helper waits for Koru to answer at all (R11: `koru-mcp`'s
@@ -42,6 +52,24 @@ fn send(writer: &mut impl Write, message: &FromHelper) -> std::io::Result<()> {
 
 fn fail(writer: &mut impl Write, clip_id: Option<uuid::Uuid>, code: Code) -> End {
     let _ = send(writer, &FromHelper::error(clip_id, code));
+    End::Answered(code)
+}
+
+fn fail_with(
+    writer: &mut impl Write,
+    clip_id: Option<uuid::Uuid>,
+    code: Code,
+    cause: Option<Cause>,
+) -> End {
+    let _ = send(
+        writer,
+        &FromHelper::Error(contract::ErrorMessage {
+            clip_id,
+            code,
+            cause,
+            front: None,
+        }),
+    );
     End::Answered(code)
 }
 
@@ -83,13 +111,14 @@ pub fn serve(root: Option<&Root>, reader: &mut impl Read, writer: &mut impl Writ
         return fail(writer, clip_id, Code::KoruUnavailable);
     };
     let koru_store = agent::koru_store(&agent.device_id);
-    if hello
-        .koru_store
-        .as_deref()
-        .is_some_and(|theirs| theirs != koru_store)
+    if hello.workspace_id.is_none()
+        && hello
+            .koru_store
+            .as_deref()
+            .is_some_and(|theirs| theirs != koru_store)
     {
-        // Sent to another Koru before: sending it here could make a second
-        // clip (TECHNICAL §7, *In the browser*).
+        // Sent to another Koru before, with nothing here to look up:
+        // sending it here could make a second clip (TECHNICAL §7).
         return fail(writer, clip_id, Code::OtherStore);
     }
     let client = match koru_api_client::Client::connect_by(
@@ -105,56 +134,164 @@ pub fn serve(root: Option<&Root>, reader: &mut impl Read, writer: &mut impl Writ
         }
         Err(_) => return fail(writer, clip_id, Code::KoruUnavailable),
     };
+    // The one endpoint the publication may go to (TECHNICAL §10).
+    let pinned_port = client.store().discovery().port;
     let Ok(workspaces) = client.store().workspaces() else {
         return fail(writer, clip_id, Code::KoruUnavailable);
     };
-    let known = |id: uuid::Uuid| {
-        workspaces
-            .iter()
-            .find(|workspace| workspace.id.as_uuid() == id)
-            .map(|workspace| WorkspaceRef {
-                id,
-                name: workspace.name.clone(),
-            })
-    };
+    let known: Vec<WorkspaceRef> = workspaces
+        .iter()
+        .map(|workspace| WorkspaceRef {
+            id: workspace.id.as_uuid(),
+            name: workspace.name.clone(),
+        })
+        .collect();
     let front = agent.target.as_ref().and_then(|target| {
-        uuid::Uuid::parse_str(&target.workspace)
-            .ok()
-            .and_then(known)
-            .map(|workspace| (workspace, target.settled_for_ms))
+        let id = uuid::Uuid::parse_str(&target.workspace).ok()?;
+        let workspace = known.iter().find(|workspace| workspace.id == id)?.clone();
+        Some((workspace, target.settled_for_ms))
     });
-    let rechecked = rechecked(&hello, &koru_store);
+    let placed = workspaces
+        .iter()
+        .map(|workspace| Placed {
+            workspace: WorkspaceId::from_uuid(workspace.id.as_uuid()),
+            profile: workspace.owner.as_uuid(),
+        })
+        .collect();
+    let store_reader: &koru_store_client::Client = &client.store();
+    let facts = StoreFacts::new(store_reader, placed);
+    let store = crate::store::ClientStore {
+        client: &client,
+        pinned_port,
+    };
+    let contact = Contact {
+        koru_store,
+        workspaces: known,
+        front,
+    };
+    let end = converse(&contact, &store, &facts, &hello, reader, writer);
+    tracing::debug!(system_documents = facts.system_reads(), "facts read");
+    end
+}
+
+/// What `serve` found, for `converse`.
+pub struct Contact {
+    /// This Store's identity for the browser (Q10, TECHNICAL §19 item 25).
+    pub koru_store: String,
+    /// This Store's workspaces.
+    pub workspaces: Vec<WorkspaceRef>,
+    /// The front workspace the Agent answered, and how long it has held.
+    pub front: Option<(WorkspaceRef, u64)>,
+}
+
+impl Contact {
+    fn known(&self, id: uuid::Uuid) -> Option<WorkspaceRef> {
+        self.workspaces
+            .iter()
+            .find(|workspace| workspace.id == id)
+            .cloned()
+    }
+
+    /// A workspace a list was found in. Its name is the catalog's; a
+    /// workspace the catalog did not list at `hello` is named by its id.
+    fn named(&self, id: WorkspaceId) -> WorkspaceRef {
+        self.known(id.as_uuid()).unwrap_or(WorkspaceRef {
+            id: id.as_uuid(),
+            name: String::new(),
+        })
+    }
+
+    fn destination(&self, id: uuid::Uuid) -> Destination {
+        match self.known(id) {
+            Some(_) => Destination::Known(WorkspaceId::from_uuid(id)),
+            None => Destination::Unknown,
+        }
+    }
+
+    fn bound_here(&self, theirs: Option<&str>) -> bool {
+        theirs.is_none_or(|theirs| theirs == self.koru_store)
+    }
+}
+
+/// Everything after Koru is reached: the lookup at `hello`, the rechecks, the
+/// save and the read-back.
+pub fn converse<F: Facts + ?Sized>(
+    contact: &Contact,
+    store: &impl Store,
+    facts: &F,
+    hello: &Hello,
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+) -> End {
+    let clip_id = Some(hello.clip_id);
+    let lists = Lookup::new(facts, Instant::now() + STORE_CALL);
     let (destination, settled_for_ms) = match hello.workspace_id {
         // The clip's destination was fixed before; it is never changed
-        // without the person (TECHNICAL §6).
-        Some(id) => match known(id) {
-            Some(workspace) => (workspace, None),
-            None => {
-                let _ = send(
-                    writer,
-                    &FromHelper::Error(contract::ErrorMessage {
-                        clip_id,
-                        code: Code::WorkspaceGone,
-                        cause: None,
-                        front: front.map(|(workspace, _)| workspace),
-                    }),
-                );
-                return End::Answered(Code::WorkspaceGone);
+        // without the person (TECHNICAL §6). Where the clip is now is the
+        // lookup rule's to say.
+        Some(id) => {
+            let destination = contact.destination(id);
+            let row = lists.row(
+                DocumentId::from_uuid(hello.clip_id),
+                destination,
+                contact.bound_here(hello.koru_store.as_deref()),
+            );
+            tracing::debug!(
+                clip = %hello.clip_id,
+                row = row.number(destination),
+                lists = lists.list_reads(),
+                "looked up"
+            );
+            match row {
+                Row::Held { workspace } => {
+                    let _ = send(
+                        writer,
+                        &FromHelper::Saved(replayed(hello.clip_id, contact.named(workspace))),
+                    );
+                    return End::Done;
+                }
+                Row::InTrash => {
+                    return fail_with(writer, clip_id, Code::ClipGone, Some(Cause::Trash));
+                }
+                Row::RemovedForGood => {
+                    return fail_with(writer, clip_id, Code::ClipGone, Some(Cause::Removed));
+                }
+                Row::OtherStore => return fail(writer, clip_id, Code::OtherStore),
+                Row::NotAFact => return fail(writer, clip_id, Code::KoruUnavailable),
+                // The destination is gone and no list here holds the clip:
+                // the person is asked, nothing is sent elsewhere unasked.
+                _ if destination == Destination::Unknown => {
+                    let _ = send(
+                        writer,
+                        &FromHelper::Error(contract::ErrorMessage {
+                            clip_id,
+                            code: Code::WorkspaceGone,
+                            cause: None,
+                            front: contact.front.clone().map(|(workspace, _)| workspace),
+                        }),
+                    );
+                    return End::Answered(Code::WorkspaceGone);
+                }
+                // Rows 6 to 8: who owns the page is unclear (D35, D43).
+                Row::LocatedNotHeld | Row::OnceHeld | Row::HistoryUnknown => {
+                    return fail(writer, clip_id, Code::Unconfirmed);
+                }
+                Row::NotFound => (contact.named(WorkspaceId::from_uuid(id)), None),
             }
-        },
-        None => match front {
+        }
+        None => match contact.front.clone() {
             Some((workspace, settled)) => (workspace, Some(settled)),
-            None if workspaces.is_empty() => {
+            None if contact.workspaces.is_empty() => {
                 let _ = send(
                     writer,
                     &FromHelper::Ready(Ready {
                         protocol: PROTOCOL.min(hello.protocol),
                         koru_version: env!("CARGO_PKG_VERSION").into(),
                         state: ReadyState::NeedsSetup,
-                        koru_store,
+                        koru_store: contact.koru_store.clone(),
                         workspace: None,
                         settled_for_ms: None,
-                        rechecked,
+                        rechecked: rechecked(contact, &lists, hello),
                     }),
                 );
                 return End::Done;
@@ -170,10 +307,10 @@ pub fn serve(root: Option<&Root>, reader: &mut impl Read, writer: &mut impl Writ
             protocol: PROTOCOL.min(hello.protocol),
             koru_version: env!("CARGO_PKG_VERSION").into(),
             state: ReadyState::Ready,
-            koru_store,
+            koru_store: contact.koru_store.clone(),
             workspace: Some(destination.clone()),
             settled_for_ms,
-            rechecked,
+            rechecked: rechecked(contact, &lists, hello),
         }),
     )
     .is_err()
@@ -182,7 +319,7 @@ pub fn serve(root: Option<&Root>, reader: &mut impl Read, writer: &mut impl Writ
     }
     tracing::debug!(clip = %hello.clip_id, "ready");
 
-    let capture = match receive(reader, &hello, &destination) {
+    let capture = match receive(reader, hello, &destination) {
         Ok(Some(capture)) => capture,
         Ok(None) => return End::Done,
         Err(Received::Cancelled) => {
@@ -208,8 +345,7 @@ pub fn serve(root: Option<&Root>, reader: &mut impl Read, writer: &mut impl Writ
         koru_i18n::Lang::for_system(koru_system_locale::system_locale().as_deref()),
         koru_i18n::Key::WebClipsPageName,
     );
-    let store = crate::store::ClientStore { client: &client };
-    match publish::publish(&store, workspace, &capture, title) {
+    match publish::publish(store, facts, &lists, workspace, &capture, title) {
         Outcome::Saved {
             pictures_total,
             pictures_missing,
@@ -226,36 +362,58 @@ pub fn serve(root: Option<&Root>, reader: &mut impl Read, writer: &mut impl Writ
             tracing::debug!(clip = %hello.clip_id, "saved");
             End::Done
         }
-        Outcome::Failed { code, cause } => {
+        Outcome::Replayed { workspace } => {
             let _ = send(
                 writer,
-                &FromHelper::Error(contract::ErrorMessage {
-                    clip_id,
-                    code,
-                    cause,
-                    front: None,
-                }),
+                &FromHelper::Saved(replayed(hello.clip_id, contact.named(workspace))),
             );
-            End::Answered(code)
+            tracing::debug!(clip = %hello.clip_id, "replayed");
+            End::Done
         }
+        Outcome::Failed { code, cause } => fail_with(writer, clip_id, code, cause),
     }
 }
 
-/// Each recheck answered without the lookup rule (Increment 4): a record
-/// sent to another Store is `elsewhere`; anything else `absent`, which leaves
-/// the record exactly as it is.
-fn rechecked(hello: &Hello, koru_store: &str) -> Vec<Rechecked> {
+/// An earlier try's clip, found where a list holds it. In slice 1 no facts
+/// are stored, so no counts: the browser words it from its record (D30).
+fn replayed(clip_id: uuid::Uuid, workspace: WorkspaceRef) -> Saved {
+    Saved {
+        clip_id,
+        workspace,
+        pictures_kept: None,
+        pictures_total: None,
+        missing: Vec::new(),
+        replayed: true,
+    }
+}
+
+/// Each recheck, looked up by the one rule in its own workspace (TECHNICAL
+/// §10, the `recheck` column). `absent` leaves the record as it is.
+fn rechecked<F: Facts + ?Sized>(
+    contact: &Contact,
+    lists: &Lookup<'_, F>,
+    hello: &Hello,
+) -> Vec<Rechecked> {
     hello
         .recheck
         .iter()
-        .map(|recheck| Rechecked {
-            clip_id: recheck.clip_id,
-            answer: if recheck.koru_store == koru_store {
-                RecheckAnswer::Absent
-            } else {
-                RecheckAnswer::Elsewhere
-            },
-            workspace: None,
+        .map(|recheck| {
+            let row = lists.row(
+                DocumentId::from_uuid(recheck.clip_id),
+                contact.destination(recheck.workspace_id),
+                contact.bound_here(Some(&recheck.koru_store)),
+            );
+            let (answer, workspace) = match row {
+                Row::Held { workspace } => (RecheckAnswer::Saved, Some(contact.named(workspace))),
+                Row::InTrash | Row::RemovedForGood => (RecheckAnswer::Gone, None),
+                Row::OtherStore => (RecheckAnswer::Elsewhere, None),
+                _ => (RecheckAnswer::Absent, None),
+            };
+            Rechecked {
+                clip_id: recheck.clip_id,
+                answer,
+                workspace,
+            }
         })
         .collect()
 }
@@ -340,147 +498,4 @@ fn saved(capture: &Capture, workspace: WorkspaceRef, total: u32, missing: u32) -
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn framed(messages: &[serde_json::Value]) -> Vec<u8> {
-        messages
-            .iter()
-            .flat_map(|message| frame::encode(message).unwrap())
-            .collect()
-    }
-
-    fn answers(mut written: &[u8]) -> Vec<FromHelper> {
-        let mut out = Vec::new();
-        while let Some(body) = frame::read(&mut written).unwrap() {
-            out.push(contract::decode_from_helper(&body).unwrap());
-        }
-        out
-    }
-
-    const CLIP: &str = "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d";
-
-    fn hello(extra: serde_json::Value) -> serde_json::Value {
-        let mut hello = serde_json::json!({
-            "type": "hello", "protocol": 1, "extension_version": "0.1.0",
-            "browser": "chrome", "clip_id": CLIP, "recheck": []
-        });
-        hello
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        hello
-    }
-
-    fn run(root: Option<&Root>, input: &[serde_json::Value]) -> (End, Vec<FromHelper>) {
-        let input = framed(input);
-        let mut written = Vec::new();
-        let end = serve(root, &mut input.as_slice(), &mut written);
-        (end, answers(&written))
-    }
-
-    #[test]
-    fn a_missing_root_is_koru_unavailable_and_nothing_else_is_tried() {
-        let (end, out) = run(None, &[hello(serde_json::json!({}))]);
-        assert_eq!(end, End::Answered(Code::KoruUnavailable));
-        assert_eq!(out.len(), 1);
-    }
-
-    #[test]
-    fn anything_but_hello_first_is_protocol() {
-        let (end, _) = run(
-            None,
-            &[serde_json::json!({"type": "cancel", "clip_id": CLIP})],
-        );
-        assert_eq!(end, End::Answered(Code::Protocol));
-    }
-
-    #[test]
-    fn an_action_is_unconfirmed_until_increment_6() {
-        let root = Root {
-            path: std::env::temp_dir(),
-            explicit: true,
-        };
-        let (end, out) = run(
-            Some(&root),
-            &[hello(serde_json::json!({"purpose": "open"}))],
-        );
-        assert_eq!(end, End::Answered(Code::Unconfirmed));
-        assert_eq!(
-            out,
-            vec![FromHelper::error(
-                Some(CLIP.parse().unwrap()),
-                Code::Unconfirmed
-            )]
-        );
-    }
-
-    /// No Agent on an unrelated root: answered within the bound, as
-    /// `koru_unavailable`, never `refused`.
-    #[test]
-    fn no_koru_on_the_root_is_koru_unavailable() {
-        let empty = tempfile::tempdir().unwrap();
-        let root = Root {
-            path: empty.path().to_path_buf(),
-            explicit: true,
-        };
-        let started = Instant::now();
-        let (end, _) = run(Some(&root), &[hello(serde_json::json!({}))]);
-        assert_eq!(end, End::Answered(Code::KoruUnavailable));
-        assert!(started.elapsed() < REACH_KORU);
-    }
-
-    #[test]
-    fn a_closed_port_before_anything_is_not_answered() {
-        let (end, out) = run(None, &[]);
-        assert_eq!((end, out.len()), (End::Done, 0));
-    }
-
-    #[test]
-    fn saved_names_every_missing_reason() {
-        let mut capture = clip_capture();
-        capture.begin.text_cut = true;
-        capture.begin.still_loading = true;
-        capture.commit.closed_early = true;
-        let workspace = WorkspaceRef {
-            id: uuid::Uuid::nil(),
-            name: "W".into(),
-        };
-        let saved = saved(&capture, workspace, 6, 2);
-        assert_eq!(
-            (saved.pictures_kept, saved.pictures_total),
-            (Some(4), Some(6))
-        );
-        let reasons: Vec<_> = saved.missing.iter().map(|missing| missing.reason).collect();
-        assert_eq!(
-            reasons,
-            vec![
-                MissingReason::Pictures,
-                MissingReason::Text,
-                MissingReason::StillLoading,
-                MissingReason::ClosedEarly
-            ]
-        );
-        assert!(!saved.replayed);
-    }
-
-    fn clip_capture() -> Capture {
-        let begin: contract::Begin = serde_json::from_value(serde_json::json!({
-            "clip_id": CLIP, "workspace_id": CLIP, "clicked_at": 1, "kind": "article",
-            "url": "https://example.org/", "title": "t", "still_loading": false,
-            "text_cut": false, "picture_count": 0
-        }))
-        .unwrap();
-        Capture {
-            commit: contract::Commit {
-                clip_id: begin.clip_id,
-                sent: vec![],
-                left_out: vec![],
-                closed_early: false,
-            },
-            begin,
-            markdown: String::new(),
-            listed: Default::default(),
-        }
-    }
-}
+mod tests;

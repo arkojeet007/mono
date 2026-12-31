@@ -8,16 +8,20 @@
 //! answers `document_exists` and writes nothing, D43) only in that mode. So
 //! the port has one import, and it always sends `together`.
 //!
-//! **Slice 1, Increment 1** publishes into generation 0 and answers from the
-//! import's own reply. The lookup rule, the read-back after `document_exists`
-//! and the send that cannot move are Increment 4; the generation search is
-//! Increment 5. Until then, anything this cannot prove is `unconfirmed`, never
-//! **Saved**.
+//! **Slice 1** publishes into generation 0 (the generation search is
+//! Increment 5). Whether Web clips is listed comes from the destination's
+//! list, read through a verified read, never the projection. When the Store
+//! answers that the clip's id exists, the read-back follows the one lookup
+//! rule ([`crate::lookup`]): unless a list holds the clip, the answer is
+//! `unconfirmed`, never **Saved** (D42).
+
+use std::time::{Duration, Instant};
 
 use koru_core::ids::{DocumentId, WorkspaceId, web_clips_document_id};
 
 use crate::assembly::Capture;
 use crate::contract::{Cause, Code};
+use crate::lookup::{Destination, Facts, Held, Lookup, Row};
 use crate::page::{self, Clip, PAGE_KIND, Page};
 
 /// The capability a Store offers when it honours `together`. A Store without
@@ -44,14 +48,8 @@ pub enum Answer {
     Refused(String),
 }
 
-/// Whether a page is listed in a workspace.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Listing {
-    Listed,
-    /// Listed, and in Trash (its own or an ancestor's).
-    InTrash,
-    NotListed,
-}
+/// R11: what one call to the Store may take, renewal and sending included.
+pub const STORE_CALL: Duration = Duration::from_secs(30);
 
 /// How a call to the Store failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,14 +67,15 @@ pub enum Failure {
 pub trait Store {
     /// Whether the Store honours `together` ([`TOGETHER_CAPABILITY`]).
     fn imports_together(&self) -> Result<bool, Failure>;
-    /// Whether `document` is listed in `workspace`.
-    fn listing(&self, workspace: WorkspaceId, document: DocumentId) -> Result<Listing, Failure>;
     /// The batch import, **always with `together`**: one answer per entry,
-    /// in order.
+    /// in order. **Sent at most once,** to the endpoint found at `hello`, by
+    /// `deadline`: if the endpoint moved or the budget was spent first,
+    /// nothing is sent and the answer is [`Failure::NotSent`].
     fn import_together(
         &self,
         workspace: WorkspaceId,
         entries: Vec<Entry>,
+        deadline: Instant,
     ) -> Result<Vec<Answer>, Failure>;
 }
 
@@ -87,6 +86,10 @@ pub enum Outcome {
         pictures_total: u32,
         pictures_missing: u32,
     },
+    /// The clip was already there, put there by an earlier try (or finished
+    /// by the Store from one), and is listed in `workspace`. In slice 1 no
+    /// facts are stored, so the browser words it from its own record (D30).
+    Replayed { workspace: WorkspaceId },
     /// `error` with this code and cause.
     Failed { code: Code, cause: Option<Cause> },
 }
@@ -105,8 +108,13 @@ impl Outcome {
 ///   under it, in one request, so neither is listed without the other (P2).
 /// - **It is in Trash:** nothing is sent and the answer is `unconfirmed`;
 ///   stepping to the next generation is Increment 5.
-pub fn publish(
+///
+/// `lists` is the contact's lookup, so a list read at `hello` is not read
+/// again. The read-back reads afresh, from `facts`.
+pub fn publish<F: Facts + ?Sized>(
     store: &impl Store,
+    facts: &F,
+    lists: &Lookup<'_, F>,
     workspace: WorkspaceId,
     capture: &Capture,
     web_clips_title: &str,
@@ -124,9 +132,12 @@ pub fn publish(
         };
     };
     let web_clips_id = web_clips_document_id(workspace, 0);
-    let entries = match store.listing(workspace, web_clips_id) {
-        Ok(Listing::Listed) => vec![clip_entry(&clip, web_clips_id)],
-        Ok(Listing::NotListed) => {
+    let Ok(list) = lists.list(workspace) else {
+        return Outcome::failed(Code::KoruUnavailable);
+    };
+    let entries = match list.held(web_clips_id) {
+        Held::Yes { in_trash: false } => vec![clip_entry(&clip, web_clips_id)],
+        Held::No => {
             let Ok(web_clips) = page::web_clips(workspace, 0, web_clips_title) else {
                 return Outcome::Failed {
                     code: Code::WriteFailed,
@@ -143,16 +154,56 @@ pub fn publish(
                 clip_entry(&clip, web_clips_id),
             ]
         }
-        Ok(Listing::InTrash) => return Outcome::failed(Code::Unconfirmed),
-        Err(_) => return Outcome::failed(Code::KoruUnavailable),
+        Held::Yes { in_trash: true } => return Outcome::failed(Code::Unconfirmed),
     };
     let sent = entries.len();
-    match store.import_together(workspace, entries) {
-        Ok(answers) if answers.len() == sent => answer(&clip, answers.last()),
+    match store.import_together(workspace, entries, Instant::now() + STORE_CALL) {
+        Ok(answers) if answers.len() == sent => match answers.last() {
+            Some(Answer::Stored) => Outcome::Saved {
+                pictures_total: clip.pictures_total,
+                pictures_missing: clip.pictures_missing,
+            },
+            // Another try got there first, or who owns the page is unclear
+            // (rows S1 to S7): the read-back decides.
+            Some(Answer::Refused(code)) if code == "document_exists" => {
+                read_back(facts, workspace, clip.page.id)
+            }
+            Some(Answer::Refused(code)) => Outcome::Failed {
+                code: Code::WriteFailed,
+                cause: Some(match code.as_str() {
+                    "disk_full" => Cause::DiskFull,
+                    "read_only" => Cause::ReadOnly,
+                    _ => Cause::Store,
+                }),
+            },
+            None => Outcome::failed(Code::Unconfirmed),
+        },
         // An answer for a different number of entries proves nothing.
         Ok(_) => Outcome::failed(Code::Unconfirmed),
         Err(Failure::NotSent) => Outcome::failed(Code::KoruUnavailable),
         Err(Failure::MayHaveBeenSent) => Outcome::failed(Code::Unconfirmed),
+    }
+}
+
+/// The read-back after `document_exists`: the lookup rule's third column.
+pub fn read_back<F: Facts + ?Sized>(
+    facts: &F,
+    workspace: WorkspaceId,
+    clip: DocumentId,
+) -> Outcome {
+    let lookup = Lookup::new(facts, Instant::now() + STORE_CALL);
+    match lookup.row(clip, Destination::Known(workspace), true) {
+        Row::Held { workspace } => Outcome::Replayed { workspace },
+        Row::InTrash => Outcome::Failed {
+            code: Code::ClipGone,
+            cause: Some(Cause::Trash),
+        },
+        Row::RemovedForGood => Outcome::Failed {
+            code: Code::ClipGone,
+            cause: Some(Cause::Removed),
+        },
+        // Rows 5 to 10: the request may be written, and nothing proves it.
+        _ => Outcome::failed(Code::Unconfirmed),
     }
 }
 
@@ -162,30 +213,5 @@ fn clip_entry(clip: &Clip, web_clips: DocumentId) -> Entry {
         kind: PAGE_KIND,
         parent: Some(web_clips),
         index: Some(0),
-    }
-}
-
-/// The clip's own answer decides. A listed Web clips answers
-/// `document_exists` and is left alone (D36), which is not a failure.
-fn answer(clip: &Clip, clip_answer: Option<&Answer>) -> Outcome {
-    match clip_answer {
-        Some(Answer::Stored) => Outcome::Saved {
-            pictures_total: clip.pictures_total,
-            pictures_missing: clip.pictures_missing,
-        },
-        // Another try got there first, or the page's owner is unclear: the
-        // read-back that could prove it saved is Increment 4.
-        Some(Answer::Refused(code)) if code == "document_exists" => {
-            Outcome::failed(Code::Unconfirmed)
-        }
-        Some(Answer::Refused(code)) => Outcome::Failed {
-            code: Code::WriteFailed,
-            cause: Some(match code.as_str() {
-                "disk_full" => Cause::DiskFull,
-                "read_only" => Cause::ReadOnly,
-                _ => Cause::Store,
-            }),
-        },
-        None => Outcome::failed(Code::Unconfirmed),
     }
 }

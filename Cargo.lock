@@ -6248,6 +6248,7 @@ dependencies = [
  "koru-store-core",
  "koru-store-wire",
  "koru-system-locale",
+ "loro",
  "serde_json",
  "tempfile",
  "tracing",

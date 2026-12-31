@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+mod fake;
+mod lookup;
 mod page;
 mod publish;
 mod vectors;

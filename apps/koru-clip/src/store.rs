@@ -2,15 +2,19 @@
 
 //! The library's Store port, over the gateway's blocking client.
 
+use std::time::Instant;
+
 use clip::page::Page;
-use clip::publish::{Answer, Entry, Failure, Listing, Store, TOGETHER_CAPABILITY};
+use clip::publish::{Answer, Entry, Failure, Store, TOGETHER_CAPABILITY};
 use koru_core::ids::{DocumentId, WorkspaceId};
-use koru_store_client::RetryPolicy;
-use koru_store_client::http::PublicError;
-use koru_store_wire::{ImportDocuments, ImportedDocuments, NewDocument};
+use koru_store_client::{OnceError, Pin};
+use koru_store_wire::{ImportDocuments, NewDocument};
 
 pub struct ClientStore<'a> {
     pub client: &'a koru_api_client::Client,
+    /// The Store endpoint found at `hello`: the publication goes there or
+    /// nowhere (TECHNICAL §10, *One publication a helper, to one Store*).
+    pub pinned_port: u16,
 }
 
 fn workspace_id(id: WorkspaceId) -> koru_store_core::ids::WorkspaceId {
@@ -35,39 +39,14 @@ impl Store for ClientStore<'_> {
             .map_err(|_| Failure::NotSent)
     }
 
-    /// From the Store's listing. In Trash means the page's own stamp or any
-    /// ancestor's. Reading the list itself, never this projection, is the
-    /// lookup rule of Increment 4.
-    fn listing(&self, workspace: WorkspaceId, document: DocumentId) -> Result<Listing, Failure> {
-        let entries = self
-            .client
-            .store()
-            .documents(workspace_id(workspace))
-            .map_err(|_| Failure::NotSent)?;
-        let by_id: std::collections::HashMap<_, _> =
-            entries.iter().map(|entry| (entry.id, entry)).collect();
-        let Some(mut entry) = by_id.get(&document_id(document)).copied() else {
-            return Ok(Listing::NotListed);
-        };
-        // Bounded by the listing's size, so a parent cycle cannot hang this.
-        for _ in 0..=entries.len() {
-            if entry.trashed_at.is_some() {
-                return Ok(Listing::InTrash);
-            }
-            match entry.parent.and_then(|parent| by_id.get(&parent).copied()) {
-                Some(parent) => entry = parent,
-                None => return Ok(Listing::Listed),
-            }
-        }
-        Ok(Listing::Listed)
-    }
-
-    /// One request, `together`, sent once: the client's authentication-only
-    /// retry never sends it a second time after a transport error.
+    /// One request, `together`, **sent at most once, to the pinned
+    /// endpoint, by `deadline`**: the endpoint is compared at each actual
+    /// send, and a credential is renewed only within the same deadline.
     fn import_together(
         &self,
         workspace: WorkspaceId,
         entries: Vec<Entry>,
+        deadline: Instant,
     ) -> Result<Vec<Answer>, Failure> {
         let sent = entries.len();
         let body = ImportDocuments {
@@ -93,14 +72,13 @@ impl Store for ClientStore<'_> {
                 .collect(),
             together: true,
         };
-        let path = format!(
-            "/v1/workspaces/{}/documents/import",
-            workspace_id(workspace).to_storage()
-        );
+        let pin = Pin {
+            port: self.pinned_port,
+            deadline,
+        };
         match self
             .client
-            .store()
-            .post_public_json::<_, ImportedDocuments>(&path, &body, RetryPolicy::AuthenticationOnly)
+            .import_documents_once(workspace_id(workspace), &body, pin)
         {
             Ok(answer) => Ok(answer
                 .documents
@@ -111,8 +89,14 @@ impl Store for ClientStore<'_> {
                 })
                 .collect()),
             // The whole request refused with one code: every entry has it.
-            Err(PublicError::Failure(failure)) => Ok(vec![Answer::Refused(failure.code); sent]),
-            Err(PublicError::Transport(_)) => Err(Failure::MayHaveBeenSent),
+            Err(OnceError::Refused(failure)) => {
+                Ok(vec![Answer::Refused(failure.code.clone()); sent])
+            }
+            Err(OnceError::Unsent(why)) => {
+                tracing::warn!(?why, "the publication was not sent");
+                Err(Failure::NotSent)
+            }
+            Err(OnceError::MayHaveBeenSent(_)) => Err(Failure::MayHaveBeenSent),
         }
     }
 }
