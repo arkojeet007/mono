@@ -8,7 +8,7 @@
 //
 // A view is what page/confirmation.js draws:
 //   { tone, title, reasons: string[], detail: string | null, settled, lang, dir,
-//     clip_id?, actions?: [{ action, label }] }
+//     clip_id?, actions?: [{ action, label }], notice? }
 // `tone` picks the icon: progress, saved, missing, link, not_saved, needs_you,
 // info. `settled` views go away by themselves after a few seconds. A saved
 // view carries its clip and **Open in Koru** and **Undo** (act.mjs).
@@ -94,9 +94,17 @@ export function makeWords(getMessage, { locale = 'en', dir = 'ltr' } = {}) {
      * Open in Koru with it, since the record that names the clip is gone
      * (D11) and the clip is in Trash.
      */
-    afterUndo(shown) {
+    afterUndo() {
+      return view('info', t('moved_to_trash'));
+    },
+
+    /**
+     * Open in Koru or Undo could not be done, and nothing is known to have
+     * been done: the view as it was, with one sentence above its buttons.
+     */
+    notDone(shown) {
       if (!shown) return null;
-      return { ...shown, actions: [] };
+      return { ...shown, notice: t('action_not_done') };
     },
 
     /** Open in Koru or Undo on a clip deleted in Koru since (D13). */

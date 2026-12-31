@@ -219,6 +219,9 @@ var koruConfirmation =
             words.appendChild(textNode('reason', reason));
           });
           if (view.detail) words.appendChild(textNode('detail', view.detail));
+          // An action that could not be done says so last, just above the
+          // buttons that come back (act.mjs).
+          if (view.notice) words.appendChild(textNode('reason', view.notice));
           head.appendChild(words);
           fillActions(view);
         }

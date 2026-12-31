@@ -145,5 +145,13 @@
   "clip_removed": {
     "message": "This page is no longer in Koru",
     "description": "Open in Koru or Undo found the page deleted in Koru and gone from its Trash (D13)."
+  },
+  "moved_to_trash": {
+    "message": "Moved to Koru's Trash",
+    "description": "The confirmation's one sentence after Undo put the saved page in Koru's Trash."
+  },
+  "action_not_done": {
+    "message": "Koru did not answer. Try again.",
+    "description": "Above the confirmation's buttons when Open in Koru or Undo could not be done and nothing is known to have been done."
   }
 }

@@ -137,7 +137,7 @@ describe('Open in Koru', () => {
 });
 
 describe('Undo', () => {
-  test('undone: the record goes (D11) and the actions go away (S3)', async () => {
+  test('undone: the record goes (D11), one sentence says where, and it fades (S3)', async () => {
     const { store, page, deps } = await saved((m, port) =>
       port.reply({ type: 'undone', clip_id: m.clip_id }),
     );
@@ -145,21 +145,40 @@ describe('Undo', () => {
     assert.equal(await store.get(CLIP), undefined);
     assert.deepEqual(store.writes.at(-1), { deleted: CLIP });
     const last = page.shown.at(-1);
-    assert.equal(last.title, 'Saved to Web clips');
+    assert.equal(last.title, "Moved to Koru's Trash");
+    assert.deepEqual(last.reasons, []);
+    assert.equal(last.detail, null, 'one sentence only');
+    assert.equal(last.settled, true, 'it fades on the usual timer');
     assert.deepEqual(actions(last), []);
   });
 
-  for (const code of ['unconfirmed', 'koru_unavailable', 'other_store']) {
-    test(`${code}: nothing was done, and the record and the button stay`, async () => {
-      const { store, page, deps } = await saved((m, port) =>
-        port.reply({ type: 'error', clip_id: m.clip_id, code }),
-      );
-      const before = await store.get(CLIP);
-      assert.deepEqual(await press(deps, 'undo'), { outcome: 'nothing', code });
-      assert.deepEqual(await store.get(CLIP), before);
-      assert.deepEqual(actions(page.shown.at(-1)), ['open', 'undo']);
-    });
+  for (const code of ['unconfirmed', 'koru_unavailable']) {
+    for (const purpose of ['open', 'undo']) {
+      test(`${code} on ${purpose}: nothing is known done; the buttons stay, under one sentence`, async () => {
+        const { store, page, deps } = await saved((m, port) =>
+          port.reply({ type: 'error', clip_id: m.clip_id, code }),
+        );
+        const before = await store.get(CLIP);
+        assert.deepEqual(await press(deps, purpose), { outcome: 'nothing', code });
+        assert.deepEqual(await store.get(CLIP), before);
+        const last = page.shown.at(-1);
+        assert.deepEqual(actions(last), ['open', 'undo']);
+        assert.equal(last.title, 'Saved to Web clips', 'the view as it was');
+        assert.equal(last.notice, 'Koru did not answer. Try again.');
+      });
+    }
   }
+
+  test('other_store: nothing was done, the buttons stay, and there are no words for it yet', async () => {
+    const { store, page, deps } = await saved((m, port) =>
+      port.reply({ type: 'error', clip_id: m.clip_id, code: 'other_store' }),
+    );
+    const before = await store.get(CLIP);
+    assert.deepEqual(await press(deps, 'undo'), { outcome: 'nothing', code: 'other_store' });
+    assert.deepEqual(await store.get(CLIP), before);
+    assert.deepEqual(actions(page.shown.at(-1)), ['open', 'undo']);
+    assert.equal(page.shown.at(-1).notice, undefined);
+  });
 
   test('a lost answer leaves Undo, and pressing it again is undone (D39)', async () => {
     let presses = 0;
@@ -171,17 +190,19 @@ describe('Undo', () => {
     assert.deepEqual(await press(deps, 'undo'), { outcome: 'nothing', code: 'port_lost' });
     assert.notEqual(await store.get(CLIP), undefined);
     assert.deepEqual(actions(page.shown.at(-1)), ['open', 'undo']);
+    assert.equal(page.shown.at(-1).notice, 'Koru did not answer. Try again.');
     assert.deepEqual(await press(deps, 'undo'), { outcome: 'undone' });
     assert.equal(await store.get(CLIP), undefined);
   });
 
   test('no answer by the deadline: nothing was done', async () => {
-    const { store, clock, deps } = await saved(() => {});
+    const { store, page, clock, deps } = await saved(() => {});
     const pressed = press(deps, 'undo');
     await new Promise((resolve) => setImmediate(resolve));
     clock.advance(ACTION_DEADLINE_MS);
     assert.deepEqual(await pressed, { outcome: 'nothing', code: 'timeout' });
     assert.notEqual(await store.get(CLIP), undefined);
+    assert.equal(page.shown.at(-1).notice, 'Koru did not answer. Try again.');
   });
 
   test('an answer an action never gets (saved, ready) does nothing', async () => {

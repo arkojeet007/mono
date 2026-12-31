@@ -6,13 +6,15 @@
 //
 // - `opened`: Koru accepted the request; the window follows by itself.
 // - `undone`: the clip is in Koru's Trash. The record goes (D11), and the
-//   confirmation's Undo goes away (S3), with Open in Koru, which has no
-//   record left to name the clip by.
+//   confirmation says "Moved to Koru's Trash" and fades; both buttons go
+//   (S3), Open in Koru having no record left to name the clip by.
 // - `clip_gone`: deleted in Koru since. The record goes and the page says
 //   which: in Trash, or no longer in Koru (D13).
-// - Anything else (`unconfirmed`, `koru_unavailable`, `other_store`, a lost
-//   port): nothing was done. The record and the button stay, and pressing
-//   it again asks again.
+// - Anything else: nothing was done. The record and the buttons stay, and
+//   pressing again asks again. Where nothing is known to have been done
+//   (`unconfirmed`, `koru_unavailable`, a lost port or no answer), one
+//   sentence above the buttons says "Koru did not answer. Try again."
+//   `other_store` and an answer an action never gets have no words yet.
 //
 // `deps` is save.mjs's: store, page, connect, clock, words, identity, log.
 
@@ -23,6 +25,9 @@ import { openAttempt } from './save.mjs';
 export const ACTION_DEADLINE_MS = 60_000;
 
 const PURPOSES = new Set(['open', 'undo']);
+
+/** The answers that leave nothing known to have been done: one sentence says so. */
+const NOT_DONE = new Set(['unconfirmed', 'koru_unavailable']);
 
 /** A record an action may name: saved, with the Store and workspace it went to. */
 function actionable(record) {
@@ -88,7 +93,7 @@ export async function act(deps, { clipId, purpose, tabId }) {
       return { outcome: 'opened' };
     }
     await store.delete(clipId);
-    await show(words.afterUndo(words.forRecord(record)));
+    await show(words.afterUndo());
     return { outcome: 'undone' };
   }
   if (m?.type === 'error' && m.code === 'clip_gone' && m.clip_id === clipId) {
@@ -100,6 +105,7 @@ export async function act(deps, { clipId, purpose, tabId }) {
   // Nothing was done: the button stays.
   const code = m?.type === 'error' ? m.code : m ? 'protocol' : answer.reason;
   log('not_acted', { clip_id: clipId, purpose, code });
-  await show(words.forRecord(record));
+  const unknown = !m || NOT_DONE.has(code);
+  await show(unknown ? words.notDone(words.forRecord(record)) : words.forRecord(record));
   return { outcome: 'nothing', code };
 }
