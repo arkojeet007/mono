@@ -1,0 +1,36 @@
+title = "Floating Bot chat controls, inline agent sign-in and updates, and built-in Cloud Bots on Windows"
+
+summary = [
+  "Hide the Bots rail in floating chat windows, remember each bubble's rail state across close and reopen, see a subtle hover scale on bubbles, and see Bot avatars when mentioning Bots with @.",
+  "Sign in to signed-out agents or update outdated agent CLIs directly inside New bot and Settings → Agent providers, and read a clearer empty-state guide in Bots Inbox.",
+  "Start faster on first run without an upfront plan picker, pick a colorful or monochrome Koru logo on Welcome, and get full-height sidebars with Trash in every pane's … menu.",
+  "On Windows Nightly, Cloud Bots is now built in and enabled by default, Move to cloud completes without hanging, and floating bubbles render with smooth anti-aliased edges and stay on top of maximized windows.",
+]
+
+body = """
+All app changes in this nightly are on desktop (Windows, macOS, and Linux), with Windows-only Cloud Bots and floating bubble improvements noted in their own section below.
+
+## Floating Bot chats and bubbles
+
+- **Hideable floating Bots rail with per-bubble memory**: Floating Bot chat windows can now hide the Bots rail completely—choose **Hide rail** in the Bots heading `…` menu, drag the divider past the compact avatar rail to the left edge, or press `Ctrl+Shift+E` (`Cmd+Shift+E` on macOS). Select **Show rail** in the conversation or Inbox header (or **Browse all** in the thread picker) to restore its previous compact or expanded width. Each floating bubble now remembers its rail state across close and reopen.
+- **Hover scale feedback**: Hovering a floating Bot bubble smoothly grows it by 10% while honoring reduced-motion preferences.
+- **Reliable floating header clicks**: Fixed a bug where header button clicks in floating and standalone Chats windows could be dropped.
+
+## Bots, agent sign-in, and Inbox
+
+- **Inline sign-in and CLI updates in New bot and Settings**: When creating a Bot with a signed-out or outdated runtime, you can now sign in or update right inside **New bot** without leaving your draft—using background browser sign-in (**Open sign-in page**, **Cancel**, and **Sign in in terminal** fallback) for Claude, Codex, Grok, and Antigravity, or a tracked Koru terminal tab for interactive CLIs such as OpenCode, Kimi, Copilot, Devin, and Muse. **Settings → Agent providers** surfaces the same inline sign-in actions on signed-out rows, and signing in to a managed Claude or Codex account when System default has no login now activates it immediately.
+- **Bot avatars in `@` mentions**: Mentioning another Bot with `@` in a Bot chat or Room now shows that Bot's avatar instead of a generic bot icon.
+- **Clearer Bots Inbox and Bot menus**: Empty Inbox states now explain that decisions and questions needed by your bot routines appear there (localized across all eight languages), the Inbox filter is labeled **All threads**, and **Download diagnostics** stays hidden in Bot menus until a Bot is hosted in the cloud.
+
+## Onboarding, Welcome, and sidebar polish
+
+- **Faster first-run setup and Welcome logo tone**: First-run setup now lands directly on Profile and Workspace creation (with a quiet **Already have an account? Sign in** link) instead of opening a plan-picker modal first, and the Welcome **Customize Koru** card lets you choose between a colorful or monochrome Koru logo.
+- **Full-height sidebars and rail alignment**: **Trash** moves from every navigator pane's pinned footer into its heading `…` menu so lists use the full column height (Bots keeps **Show archived** and **Trash** at the bottom), sidebar empty states are vertically centered, custom task lists show a list icon, and selected rail plates and active workspace rings align cleanly around their borders.
+- **Free-tier storage display**: Accounts on the Free tier now report **Free** with 1 GB available in Cloud Storage.
+
+## Cloud Bots and floating bubbles (Windows)
+
+- **Built-in Cloud Bots on Windows Nightly**: Cloud Bots is now self-contained and enabled by default in Windows Nightly with no separate companion tools or scripts required, paired with a compact **Subscribe to a Koru Pod** prompt (**View plans** and **Subscribe**) in **New bot** and an **Upgrade Pod** action when a Pod does not have a desktop browser slot.
+- **Move to cloud completion fix**: Fixed an issue on Windows where **Move to cloud** succeeded on the Pod but waited over five minutes and showed "Move didn't finish".
+- **Smooth anti-aliased bubbles that stay on top**: Floating chat bubbles on Windows now render with per-pixel alpha anti-aliasing—removing jagged outer edges, eliminating opaque flashes on reveal, and keeping the unread badge outline unclipped—and stay reliably above maximized windows such as browsers while stepping aside for fullscreen apps, games, and presentations.
+"""
