@@ -527,6 +527,15 @@ pub fn run<A: WindowApp>(
         use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
         if app.accessory() {
             builder.with_activation_policy(ActivationPolicy::Accessory);
+            // **An accessory does not come to the front by starting.** winit
+            // activates the application at launch, ignoring the one in front,
+            // unless told otherwise. The Agent starts with nothing to show:
+            // at login, beside Koru, or because a web clip was saved while
+            // Koru was closed, where taking the front from the browser is
+            // exactly what the experience rules out. What should come
+            // forward still asks: an activation request and the hotkey
+            // overlay call `activate_app`, which is unaffected.
+            builder.with_activate_ignoring_other_apps(false);
         }
     }
     // **X11 on Linux, through XWayland on a Wayland desktop.** The clipboard
