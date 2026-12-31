@@ -252,12 +252,12 @@ fn windows_points_each_browser_key_at_the_manifest_in_the_root() {
 fn the_windows_launcher_quotes_and_doubles_percent() {
     let script = launcher_script(
         Platform::Windows,
-        Path::new("C:\\Users\\a b\\100% root"),
+        Path::new("C:\\Koru roots\\a b\\100% root"),
         Path::new("C:\\Program Files\\Koru\\koru-clip.exe"),
     )
     .unwrap();
     assert!(script.starts_with("@echo off\r\n"));
-    assert!(script.contains("set \"KORU_ROOT=C:\\Users\\a b\\100%% root\"\r\n"));
+    assert!(script.contains("set \"KORU_ROOT=C:\\Koru roots\\a b\\100%% root\"\r\n"));
     assert!(script.contains("\"C:\\Program Files\\Koru\\koru-clip.exe\" %*\r\n"));
     assert!(
         launcher_script(
@@ -794,7 +794,7 @@ fn windows_uninstall_leaves_a_key_another_channel_now_holds_and_the_manifest_it_
         Location::Registry("Software\\Microsoft\\Edge\\NativeMessagingHosts\\do.koru.clip".into());
     fake.set(
         &edge,
-        b"C:\\Users\\a\\AppData\\Local\\Koru Nightly\\manifest.json",
+        b"C:\\Users\\someone\\AppData\\Local\\Koru Nightly\\manifest.json",
     );
     // A key that cannot be removed keeps the manifest it may still name.
     let chrome =

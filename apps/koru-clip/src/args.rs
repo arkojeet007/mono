@@ -156,16 +156,16 @@ mod tests {
             "a large handle"
         );
         let firefox = if cfg!(windows) {
-            r"C:\Users\a\koru\do.koru.clip.firefox.json"
+            r"C:\Koru\do.koru.clip.firefox.json"
         } else {
-            "/Users/a/koru/do.koru.clip.firefox.json"
+            "/opt/koru/do.koru.clip.firefox.json"
         };
         for platform in [Platform::Unix, Platform::Windows] {
             assert_eq!(
-                parse(&args(&[firefox, "clip@koru.do"]), platform),
+                parse(&args(&[firefox, "clip@example.org"]), platform),
                 Some(Invocation::Browser(Caller::Firefox {
                     manifest: firefox.into(),
-                    addon: "clip@koru.do".into(),
+                    addon: "clip@example.org".into(),
                 }))
             );
         }
@@ -187,7 +187,7 @@ mod tests {
             (vec![DEV], Platform::Windows),
             // A reordered pair.
             (vec!["--parent-window=0", DEV], Platform::Windows),
-            (vec!["clip@koru.do", "/a/b.json"], Platform::Unix),
+            (vec!["clip@example.org", "/a/b.json"], Platform::Unix),
             // Not a number, a sign, empty, too large.
             (vec![DEV, "--parent-window=x"], Platform::Windows),
             (vec![DEV, "--parent-window=-1"], Platform::Windows),
@@ -211,7 +211,7 @@ mod tests {
             ),
             (vec!["https://example.org/"], Platform::Unix),
             // A relative manifest path, a flag for an id.
-            (vec!["koru.json", "clip@koru.do"], Platform::Unix),
+            (vec!["koru.json", "clip@example.org"], Platform::Unix),
             (vec!["/a/b.json", "--id"], Platform::Unix),
             (vec!["doctor", "now"], Platform::Unix),
         ] {
@@ -241,7 +241,7 @@ mod tests {
     fn no_firefox_add_on_is_admitted_in_slice_1() {
         let firefox = Caller::Firefox {
             manifest: "/a/do.koru.clip.firefox.json".into(),
-            addon: "clip@koru.do".into(),
+            addon: "clip@example.org".into(),
         };
         assert!(!admitted(&firefox, true), "a wrong id, or any id");
     }
