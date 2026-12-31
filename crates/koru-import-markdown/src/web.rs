@@ -20,6 +20,13 @@
 //! neither a picture nor a link and is kept nowhere in the page, not even as
 //! text. Slice 1 keeps no picture, so every one is counted missing; the bytes
 //! arrive with slice 2.
+//!
+//! **A raw picture tag** (`<img …>` left in the Markdown as HTML, where the
+//! browser's converter did not turn it into Markdown) is removed and counted
+//! missing (decided 2026-12-31, *"Remove and count as missing"*). So are the
+//! `<picture>` and `<source>` tags that wrap one, uncounted: they are not
+//! pictures of their own. Only HTML the parser reads as HTML is touched; a
+//! tag written in a code block or a code span is the page's text and stays.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -71,7 +78,9 @@ pub fn build_web_document(
     pictures: &BTreeMap<u32, String>,
 ) -> Result<WebDocument, ImportError> {
     let mut counts = PictureCounts::default();
-    let mut blocks = parse_body_with(markdown, true);
+    let (markdown, raw) = without_raw_pictures(markdown);
+    counts.total += raw;
+    let mut blocks = parse_body_with(&markdown, true);
     blocks.retain_mut(|block| match block {
         Block::Image(image) => {
             counts.total += 1;
@@ -107,6 +116,99 @@ pub fn build_web_document(
         snapshot,
         pictures: counts,
     })
+}
+
+/// `markdown` with every raw picture tag cut out of its HTML, and how many
+/// `<img>` tags were cut. The front matter is left as it is: the reader keeps
+/// it as a code block, which is text.
+fn without_raw_pictures(markdown: &str) -> (std::borrow::Cow<'_, str>, usize) {
+    let (_, body) = crate::split_frontmatter(markdown);
+    let offset = markdown.len() - body.len();
+    let mut cuts: Vec<Range<usize>> = Vec::new();
+    let mut pictures = 0usize;
+    let mut html_block: Option<usize> = None;
+    for (event, range) in Parser::new_ext(body, markdown_options()).into_offset_iter() {
+        let region = match event {
+            Event::Start(Tag::HtmlBlock) => {
+                html_block = Some(range.end);
+                range
+            }
+            Event::End(TagEnd::HtmlBlock) => {
+                html_block = None;
+                continue;
+            }
+            // Inside an HTML block the whole block was scanned at its start.
+            Event::Html(_) if html_block.is_some() => continue,
+            Event::Html(_) | Event::InlineHtml(_) => range,
+            _ => continue,
+        };
+        for (tag, is_picture) in picture_tags(&body[region.clone()]) {
+            pictures += usize::from(is_picture);
+            cuts.push(offset + region.start + tag.start..offset + region.start + tag.end);
+        }
+    }
+    if cuts.is_empty() {
+        return (std::borrow::Cow::Borrowed(markdown), 0);
+    }
+    cuts.sort_by_key(|cut| cut.start);
+    let mut out = String::with_capacity(markdown.len());
+    let mut at = 0usize;
+    for cut in cuts {
+        if cut.start < at {
+            continue;
+        }
+        out.push_str(&markdown[at..cut.start]);
+        at = cut.end;
+    }
+    out.push_str(&markdown[at..]);
+    (std::borrow::Cow::Owned(out), pictures)
+}
+
+/// Each picture tag in a run of HTML, and whether it is an `<img>`: `<img>`,
+/// `<picture>`, `</picture>` and `<source>`, in any case. A tag runs to the
+/// first `>` outside a quoted attribute value, or to the end of the run.
+fn picture_tags(html: &str) -> Vec<(Range<usize>, bool)> {
+    let bytes = html.as_bytes();
+    let mut tags = Vec::new();
+    let mut at = 0usize;
+    while let Some(found) = html[at..].find('<') {
+        let start = at + found;
+        let name_start = start + 1 + usize::from(bytes.get(start + 1) == Some(&b'/'));
+        let closing = name_start > start + 1;
+        let name_end = html[name_start..]
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .map_or(html.len(), |end| name_start + end);
+        let name = html[name_start..name_end].to_ascii_lowercase();
+        let kind = match (name.as_str(), closing) {
+            ("img", false) => Some(true),
+            ("picture", _) | ("source", false) => Some(false),
+            _ => None,
+        };
+        let follows = bytes.get(name_end).copied();
+        let ends_name = matches!(follows, None | Some(b'>' | b'/'))
+            || follows.is_some_and(|b| b.is_ascii_whitespace());
+        let Some(is_picture) = kind.filter(|_| ends_name) else {
+            at = start + 1;
+            continue;
+        };
+        let mut quote: Option<u8> = None;
+        let mut end = html.len();
+        for (index, &byte) in bytes.iter().enumerate().skip(name_end) {
+            match quote {
+                Some(open) if byte == open => quote = None,
+                Some(_) => {}
+                None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+                None if byte == b'>' => {
+                    end = index + 1;
+                    break;
+                }
+                None => {}
+            }
+        }
+        tags.push((start..end, is_picture));
+        at = end;
+    }
+    tags
 }
 
 /// The listed web address a picture's address stands for, or `None` when it
@@ -562,6 +664,117 @@ mod tests {
         assert!(!page.kinds().contains(&Kind::Callout), "{:?}", page.kinds());
         assert!(page.mentions("After"));
         assert_eq!(document.pictures.total, 1);
+    }
+
+    /// **A raw picture tag is removed and counted missing** (decided
+    /// 2026-12-31): as an HTML block, inline in a sentence, in upper case,
+    /// with a `>` inside a quoted value, wrapped in `<picture>` with a
+    /// `<source>`, and in a table cell. Its address is nowhere in the page,
+    /// the words around it stay, and the disk is never read.
+    #[test]
+    fn a_raw_picture_tag_is_removed_and_counted_missing() {
+        disk_reads::take();
+        let document = build(
+            "Before.\n\n\
+             <img src=\"https://tracker.example/block.png\" alt=\"block\">\n\n\
+             Inline <img src='https://tracker.example/inline.png'/> words.\n\n\
+             <IMG SRC=\"https://tracker.example/upper.png\">\n\n\
+             <img alt=\"a > b\" src=\"https://tracker.example/quoted.png\">\n\n\
+             <picture><source srcset=\"https://tracker.example/set.webp\">\
+             <img src=\"https://tracker.example/fallback.png\"></picture>\n\n\
+             | A | B |\n| - | - |\n| <img src=\"https://tracker.example/cell.png\"> | text |\n\n\
+             ![listed](koru-clip:0)\n\nAfter.\n",
+            &[(0, "https://example.com/kept.png")],
+        );
+        let page = Page::of(&document);
+        assert_eq!(disk_reads::take(), 0, "the web entry read the disk");
+        for needle in [
+            "tracker.example",
+            "<img",
+            "<IMG",
+            "<picture",
+            "<source",
+            "a > b",
+            "srcset",
+        ] {
+            assert!(!page.mentions(needle), "{needle:?} is in the page");
+        }
+        for words in ["Before.", "Inline", "words.", "text", "After."] {
+            assert!(page.mentions(words), "{words:?} was lost");
+        }
+        assert_eq!(page.links(), ["https://example.com/kept.png"]);
+        assert_eq!(
+            document.pictures,
+            PictureCounts {
+                // Six raw tags (the `<picture>` set is one) and one listed.
+                total: 7,
+                linked: 1,
+                missing: 7
+            }
+        );
+    }
+
+    /// **A tag written in code is the page's text**: a fenced block, an
+    /// indented block and a code span keep it exactly, and it is no picture.
+    #[test]
+    fn a_picture_tag_inside_code_is_left_alone() {
+        let document = build(
+            "```html\n<img src=\"https://example.com/in-a-block.png\">\n```\n\n\
+             Write `<img src=\"https://example.com/in-a-span.png\">` to show one.\n\n\
+             \x20   <img src=\"https://example.com/indented.png\">\n",
+            &[],
+        );
+        let page = Page::of(&document);
+        assert!(
+            page.rows.iter().any(|(kind, text, _)| *kind == Kind::Code
+                && text == "<img src=\"https://example.com/in-a-block.png\">"),
+            "{:?}",
+            page.rows
+        );
+        assert!(page.mentions("in-a-span.png"));
+        assert!(page.mentions("indented.png"));
+        assert_eq!(document.pictures, PictureCounts::default());
+    }
+
+    /// Front matter is kept as a code block, so a tag in it is text too.
+    #[test]
+    fn a_picture_tag_in_front_matter_is_left_alone() {
+        let document = build(
+            "---\nimage: <img src=\"https://example.com/front.png\">\n---\n\nBody <img src=\"https://tracker.example/x.png\">\n",
+            &[],
+        );
+        let page = Page::of(&document);
+        assert!(page.mentions("front.png"));
+        assert!(!page.mentions("tracker.example"));
+        assert_eq!(document.pictures.total, 1);
+    }
+
+    #[test]
+    fn only_picture_tags_are_cut() {
+        let tags = |html: &str| -> Vec<(String, bool)> {
+            picture_tags(html)
+                .into_iter()
+                .map(|(range, picture)| (html[range].to_owned(), picture))
+                .collect()
+        };
+        assert_eq!(
+            tags("<p><image href=x><imgx><img\nsrc=x><Img/></p>"),
+            [
+                ("<img\nsrc=x>".to_owned(), true),
+                ("<Img/>".to_owned(), true)
+            ]
+        );
+        assert_eq!(
+            tags("<picture><source srcset='a>b'></picture>"),
+            [
+                ("<picture>".to_owned(), false),
+                ("<source srcset='a>b'>".to_owned(), false),
+                ("</picture>".to_owned(), false)
+            ]
+        );
+        // An unclosed tag runs to the end of the run.
+        assert_eq!(tags("x <img src=\"a"), [("<img src=\"a".to_owned(), true)]);
+        assert!(tags("</img> <span>").is_empty());
     }
 
     #[test]
