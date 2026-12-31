@@ -690,9 +690,11 @@ fn restore_entries(entries: &Entries, root: &Path, writer: &mut impl Writer) -> 
     report
 }
 
-/// Remove this build's registration, for the uninstaller. Only a pointer that
-/// holds exactly what this build writes is removed; under the flag this is
-/// [`restore`].
+/// Remove this build's registration, for the uninstaller
+/// (`koru-agent unregister-browser-hosts`). Only a pointer that holds exactly
+/// what this build writes is removed, and then the manifest it pointed at, if
+/// it is still exactly what this build wrote and every pointer came away:
+/// what install wrote, and nothing else. Under the flag this is [`restore`].
 pub fn unregister(setup: &Setup, writer: &mut impl Writer) -> Result<Report, Skipped> {
     let entries = entries(setup)?;
     Ok(if entries.mode == Mode::Asked {
@@ -704,6 +706,26 @@ pub fn unregister(setup: &Setup, writer: &mut impl Writer) -> Result<Report, Ski
 
 fn remove_entries(entries: &Entries, writer: &mut impl Writer) -> Report {
     let mut report = Report::default();
+    remove_pointers(entries, writer, &mut report);
+    if !report.failures.is_empty() {
+        // A pointer that could not be read or removed may still name the
+        // manifest: removing it would turn "registered" into "broken".
+        return report;
+    }
+    for (at, content) in &entries.root_files {
+        match writer.read(at) {
+            Ok(Some(current)) if current == *content => match writer.write(at, None) {
+                Ok(()) => report.written += 1,
+                Err(_) => report.fail(None, "root_remove"),
+            },
+            Ok(_) => report.unchanged += 1,
+            Err(_) => report.fail(None, "root_read"),
+        }
+    }
+    report
+}
+
+fn remove_pointers(entries: &Entries, writer: &mut impl Writer, report: &mut Report) {
     for pointer in &entries.pointers {
         let target = Some(pointer.target);
         match writer.read(&pointer.at) {
@@ -719,7 +741,6 @@ fn remove_entries(entries: &Entries, writer: &mut impl Writer) -> Report {
             Err(_) => report.fail(target, "pointer_read"),
         }
     }
-    report
 }
 
 /// The kept value: a line saying whether there was one, then its bytes.

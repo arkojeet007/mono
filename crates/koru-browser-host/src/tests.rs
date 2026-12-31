@@ -6,8 +6,13 @@
 //! decisions run against [`Fake`]; the two tests that use the real file system
 //! write only under a temporary folder they create, with `home` pointed inside
 //! it.
+//!
+//! **One test is Windows-only and has never run:** the registry writer's round
+//! trip, on a scratch key of its own (PLAN Increment 12). It is compiled by
+//! `cargo check --target x86_64-pc-windows-msvc -p koru-browser-host --tests`.
 
 use super::*;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 
 const ORIGIN: &str = "chrome-extension://ifdpbejdcoifdndadgliliffincnnehc/";
@@ -545,8 +550,13 @@ fn unregister_removes_only_this_builds_registration() {
     ));
     fake.set(&edge, b"another channel's manifest");
     let report = remove_entries(&entries, &mut fake);
-    assert_eq!(report.written, 2);
+    // Chrome's and Chromium's pointers, then the manifest they named.
+    assert_eq!(report.written, 3);
     assert!(fake.get(&chrome_pointer()).is_none());
+    assert!(
+        fake.get(&Location::File(chromium_manifest(&installed.root)))
+            .is_none()
+    );
     assert_eq!(fake.get(&edge).unwrap(), b"another channel's manifest");
 
     assert_eq!(classify(None, b"x"), Registration::Absent);
@@ -693,4 +703,161 @@ fn restore_on_disk_puts_back_the_earlier_file() {
             .next()
             .is_none()
     );
+}
+
+// --- Windows: what install writes and uninstall removes (PLAN Increment 12).
+// The decisions run here on the fake; the registry itself is below, and only
+// on Windows.
+
+fn windows_installed() -> Setup {
+    // `C:\…` is not absolute on the Mac this runs on, so the Windows layout
+    // is checked with a root that is, as above.
+    Setup {
+        platform: Platform::Windows,
+        root: PathBuf::from("/c/Koru"),
+        helper: PathBuf::from("/c/Program Files/Koru/koru-clip.exe"),
+        home: None,
+        asked: false,
+        explicit_root: false,
+        development: false,
+        ..mac("/unused")
+    }
+}
+
+fn windows_browsers() -> Vec<Location> {
+    WINDOWS_KEYS
+        .iter()
+        .map(|(_, key)| Location::Registry((*key).to_owned()))
+        .collect()
+}
+
+#[test]
+fn windows_install_writes_only_the_hosts_key_under_each_browser_and_the_manifest() {
+    let setup = windows_installed();
+    let entries = entries_with(&setup, &["chrome-extension://storeid/"]).unwrap();
+    let mut fake = Fake::with(&windows_browsers());
+    let report = write_entries(&entries, &setup.root, &mut fake);
+    assert!(report.failures.is_empty());
+    let mut written = fake.writes.clone();
+    written.sort_by_key(|at| format!("{at:?}"));
+    assert_eq!(
+        written,
+        [
+            Location::File(chromium_manifest(&setup.root)),
+            Location::Registry("Software\\Chromium\\NativeMessagingHosts\\do.koru.clip".into()),
+            Location::Registry(
+                "Software\\Google\\Chrome\\NativeMessagingHosts\\do.koru.clip".into()
+            ),
+            Location::Registry(
+                "Software\\Microsoft\\Edge\\NativeMessagingHosts\\do.koru.clip".into()
+            ),
+        ]
+    );
+    // The installed form points at koru-clip.exe itself: no launcher.
+    let json = manifest(
+        fake.get(&Location::File(chromium_manifest(&setup.root)))
+            .unwrap(),
+    );
+    assert_eq!(json["path"], "/c/Program Files/Koru/koru-clip.exe");
+}
+
+#[test]
+fn windows_uninstall_removes_exactly_what_install_wrote() {
+    let setup = windows_installed();
+    let entries = entries_with(&setup, &["chrome-extension://storeid/"]).unwrap();
+    let mut fake = Fake::with(&windows_browsers());
+    // Something of the person's own, beside ours, under a browser key.
+    let theirs = Location::Registry(
+        "Software\\Google\\Chrome\\NativeMessagingHosts\\com.example.other".into(),
+    );
+    fake.set(&theirs, b"C:\\other\\manifest.json");
+    let before = fake.values.clone();
+    write_entries(&entries, &setup.root, &mut fake);
+    let report = remove_entries(&entries, &mut fake);
+    assert!(report.failures.is_empty());
+    assert_eq!(report.written, 4);
+    assert_eq!(fake.values, before, "as before install, theirs untouched");
+}
+
+#[test]
+fn windows_uninstall_leaves_a_key_another_channel_now_holds_and_the_manifest_it_may_need() {
+    let setup = windows_installed();
+    let entries = entries_with(&setup, &["chrome-extension://storeid/"]).unwrap();
+    let mut fake = Fake::with(&windows_browsers());
+    write_entries(&entries, &setup.root, &mut fake);
+    let edge =
+        Location::Registry("Software\\Microsoft\\Edge\\NativeMessagingHosts\\do.koru.clip".into());
+    fake.set(
+        &edge,
+        b"C:\\Users\\a\\AppData\\Local\\Koru Nightly\\manifest.json",
+    );
+    // A key that cannot be removed keeps the manifest it may still name.
+    let chrome =
+        Location::Registry("Software\\Google\\Chrome\\NativeMessagingHosts\\do.koru.clip".into());
+    fake.refuse.push(chrome.clone());
+    let report = remove_entries(&entries, &mut fake);
+    assert_eq!(report.failures.len(), 1);
+    assert!(fake.get(&chrome).is_some());
+    assert!(fake.get(&edge).is_some(), "another channel's");
+    assert!(
+        fake.get(&Location::File(chromium_manifest(&setup.root)))
+            .is_some()
+    );
+    // Once the key comes away, a second uninstall removes the manifest too.
+    fake.refuse.clear();
+    let again = remove_entries(&entries, &mut fake);
+    assert!(again.failures.is_empty());
+    assert!(fake.get(&chrome).is_none());
+    assert!(
+        fake.get(&Location::File(chromium_manifest(&setup.root)))
+            .is_none()
+    );
+    assert!(fake.get(&edge).is_some());
+}
+
+#[test]
+fn windows_uninstall_leaves_a_manifest_changed_since() {
+    let setup = windows_installed();
+    let entries = entries_with(&setup, &["chrome-extension://storeid/"]).unwrap();
+    let mut fake = Fake::with(&windows_browsers());
+    write_entries(&entries, &setup.root, &mut fake);
+    let manifest_at = Location::File(chromium_manifest(&setup.root));
+    fake.set(&manifest_at, b"{}");
+    let report = remove_entries(&entries, &mut fake);
+    assert!(report.failures.is_empty());
+    assert_eq!(fake.get(&manifest_at).unwrap(), b"{}");
+}
+
+/// **Windows only, and never run** (written on a Mac, PLAN Increment 12;
+/// compiled by `cargo check --target x86_64-pc-windows-msvc --tests`). The
+/// real registry calls, on a scratch key of this test's own directly under
+/// `HKEY_CURRENT_USER\Software`, removed at the end; no browser's key is
+/// touched.
+#[cfg(windows)]
+#[test]
+fn the_registry_writer_writes_reads_and_removes_one_default_value() {
+    let key = format!("Software\\koru-browser-host-test-{}", std::process::id());
+    let at = Location::Registry(key.clone());
+    let mut writer = NativeWriter;
+    assert!(!writer.exists(&at));
+    assert_eq!(writer.read(&at).unwrap(), None);
+    writer
+        .write(
+            &at,
+            Some("C:\\Koru\\browser-hosts\\do.koru.clip.json".as_bytes()),
+        )
+        .unwrap();
+    assert!(writer.exists(&at));
+    assert_eq!(
+        writer.read(&at).unwrap().as_deref(),
+        Some("C:\\Koru\\browser-hosts\\do.koru.clip.json".as_bytes())
+    );
+    // Written again with the same value: read back the same.
+    writer.write(&at, Some(b"second")).unwrap();
+    assert_eq!(writer.read(&at).unwrap().as_deref(), Some(&b"second"[..]));
+    writer.write(&at, None).unwrap();
+    assert!(!writer.exists(&at));
+    assert_eq!(writer.read(&at).unwrap(), None);
+    // Removing what is not there is not an error.
+    writer.write(&at, None).unwrap();
 }
