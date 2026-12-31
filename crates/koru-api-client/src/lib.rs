@@ -152,10 +152,16 @@ pub struct Client {
 
 type GatewayRenewal = Arc<dyn Fn() -> Result<koru_api_discovery::GatewayHello> + Send + Sync>;
 
+/// A renewal that gives up by the deadline it is given: the handshake's waits
+/// are cut to what remains of it. Only [`Client::connect_by`] has one.
+type GatewayRenewalBy =
+    Arc<dyn Fn(std::time::Instant) -> Result<koru_api_discovery::GatewayHello> + Send + Sync>;
+
 struct GatewaySession {
     current: RwLock<koru_api_discovery::GatewayHello>,
     refresh_gate: Mutex<()>,
     renewal: Option<GatewayRenewal>,
+    renewal_by: Option<GatewayRenewalBy>,
 }
 
 impl GatewaySession {
@@ -200,6 +206,24 @@ impl GatewaySession {
             return Ok(self.current.read().expect("gateway session").clone());
         }
         self.refresh_locked()
+    }
+
+    /// Renew within `deadline`, or fail by then. Without a bounded renewal
+    /// there is nothing to ask within a budget, and that is the answer.
+    fn refresh_by(&self, deadline: std::time::Instant) -> Result<koru_api_discovery::GatewayHello> {
+        let renewal_by = self.renewal_by.as_ref().ok_or_else(|| {
+            Error::new(
+                Code::StorageFailed,
+                "the gateway session cannot be renewed within a deadline",
+            )
+        })?;
+        let _gate = self
+            .refresh_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let renewed = renewal_by(deadline)?;
+        *self.current.write().expect("gateway session") = renewed.clone();
+        Ok(renewed)
     }
 
     fn refresh_locked(&self) -> Result<koru_api_discovery::GatewayHello> {
@@ -414,9 +438,15 @@ impl Client {
         }
         .map_err(discovery_error)?;
         let segment = segment.to_owned();
-        Self::from_gateway_with_renewal(
+        let (by_segment, by_root, by_scopes) = (segment.clone(), root.clone(), scopes.clone());
+        Self::build(
             found,
-            Arc::new(move || discover_gateway(&segment, root.as_ref(), &scopes)),
+            Some(Arc::new(move || {
+                discover_gateway(&segment, root.as_ref(), &scopes)
+            })),
+            Some(Arc::new(move |deadline| {
+                discover_gateway_by(&by_segment, by_root.as_ref(), &by_scopes, deadline)
+            })),
         )
     }
 
@@ -501,19 +531,20 @@ impl Client {
     }
 
     pub fn from_gateway(gateway: koru_api_discovery::GatewayHello) -> Result<Self> {
-        Self::build(gateway, None)
+        Self::build(gateway, None, None)
     }
 
     fn from_gateway_with_renewal(
         gateway: koru_api_discovery::GatewayHello,
         renewal: GatewayRenewal,
     ) -> Result<Self> {
-        Self::build(gateway, Some(renewal))
+        Self::build(gateway, Some(renewal), None)
     }
 
     fn build(
         gateway: koru_api_discovery::GatewayHello,
         renewal: Option<GatewayRenewal>,
+        renewal_by: Option<GatewayRenewalBy>,
     ) -> Result<Self> {
         let discovery = store_discovery(&gateway)?;
         let capabilities = gateway.capabilities.clone();
@@ -521,6 +552,7 @@ impl Client {
             current: RwLock::new(gateway),
             refresh_gate: Mutex::new(()),
             renewal,
+            renewal_by,
         });
         // Before the Store adapter, so a process that cannot build one comes
         // back with an error here; the Store adapter's own build has no error
@@ -544,6 +576,32 @@ impl Client {
             http: Some(http),
             stream_http: Some(stream_http),
         })
+    }
+
+    /// **The batch import, sent at most once, to `pin.port`, by
+    /// `pin.deadline`** (web clipper, TECHNICAL §10, *One publication a
+    /// helper, to one Store*). A credential that is due, or rejected, is
+    /// renewed within the same deadline; only a client from
+    /// [`Self::connect_by`] can do that, and any other sends with what it
+    /// holds and answers a rejection as it comes.
+    pub fn import_documents_once(
+        &self,
+        workspace: koru_store_core::ids::WorkspaceId,
+        body: &koru_store_client::ImportDocuments,
+        pin: koru_store_client::Pin,
+    ) -> std::result::Result<koru_store_client::ImportedDocuments, koru_store_client::OnceError>
+    {
+        let session = self
+            .gateway
+            .as_ref()
+            .filter(|session| session.renewal_by.is_some());
+        let renew = |deadline| store_discovery(&session.expect("checked").refresh_by(deadline)?);
+        let renew_by: Option<koru_store_client::RenewBy<'_>> = match session {
+            Some(_) => Some(&renew),
+            None => None,
+        };
+        self.store
+            .import_documents_once(workspace, body, pin, renew_by)
     }
 
     pub fn store(&self) -> StoreClient<'_> {
@@ -903,6 +961,22 @@ fn store_discovery(
         gateway.session.expose(),
         gateway.session.expires_at_millis,
     )
+}
+
+/// [`discover_gateway`], giving up by `deadline` (TECHNICAL R11).
+fn discover_gateway_by(
+    segment: &str,
+    root: Option<&PathBuf>,
+    scopes: &[String],
+    deadline: std::time::Instant,
+) -> Result<koru_api_discovery::GatewayHello> {
+    let hello = identity(segment, scopes.to_vec());
+    match root {
+        Some(root) => koru_api_discovery::connect_at_by(segment, root, &hello, deadline),
+        None => koru_api_discovery::gateway_endpoint(segment)
+            .and_then(|endpoint| koru_api_discovery::connect_to_by(&endpoint, &hello, deadline)),
+    }
+    .map_err(discovery_error)
 }
 
 fn discover_gateway(
@@ -2134,6 +2208,66 @@ mod tests {
 
     #[cfg(feature = "ai")]
     mod room_compat;
+
+    /// **The bounded renewal gives up by the deadline it is given** (web
+    /// clipper PLAN, Increment 4: a stalled greeting during renewal with
+    /// 100 ms left). `connect_by`'s renewal reaches the root's gateway, which
+    /// accepted and never greeted; the call answers within the budget.
+    #[test]
+    fn a_bounded_renewal_against_a_stalled_greeting_answers_within_the_budget() {
+        let root = tempfile::tempdir().expect("temp root");
+        let segment = "internal-debug";
+        let endpoint =
+            koru_api_discovery::gateway_endpoint_at(segment, root.path()).expect("endpoint");
+        let listener = koru_ipc::Listener::bind(endpoint).expect("bind");
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let stalled = std::thread::spawn(move || {
+            let stream = listener.accept().expect("accept");
+            let _ = held.recv();
+            drop(stream);
+        });
+        let started = std::time::Instant::now();
+        let answer = discover_gateway_by(
+            segment,
+            Some(&root.path().to_path_buf()),
+            &[],
+            started + std::time::Duration::from_millis(100),
+        );
+        let took = started.elapsed();
+        let _ = release.send(());
+        stalled.join().expect("join");
+        assert!(answer.is_err());
+        assert!(
+            took < std::time::Duration::from_millis(1_000),
+            "took {took:?}"
+        );
+    }
+
+    /// A session with no bounded renewal does not fall back to the ordinary
+    /// one, whose bound is its own: within a deadline it cannot renew.
+    #[test]
+    fn a_session_without_a_bounded_renewal_refuses_to_renew_within_a_deadline() {
+        let session = GatewaySession {
+            current: RwLock::new(koru_api_discovery::GatewayHello {
+                api_version: koru_api_wire::API_VERSION,
+                segment: "internal-debug".into(),
+                gateway_version: env!("CARGO_PKG_VERSION").into(),
+                api_endpoint: "http://127.0.0.1:9".into(),
+                instance_id: "test".into(),
+                supervisor_launch_id: None,
+                capabilities: vec!["store".into()],
+                session: koru_api_discovery::SessionCredential::new("secret".into(), 1),
+            }),
+            refresh_gate: Mutex::new(()),
+            renewal: Some(Arc::new(|| panic!("the unbounded renewal was used"))),
+            renewal_by: None,
+        };
+        assert!(
+            session
+                .refresh_by(std::time::Instant::now() + std::time::Duration::from_secs(30))
+                .is_err()
+        );
+    }
 
     /// **A quiet agent is not a dropped stream.** The gateway's keep-alive
     /// comments between two events are skipped: the reader sees the two

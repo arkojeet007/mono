@@ -3033,6 +3033,9 @@ pub fn root_of(path: impl Into<PathBuf>) -> PathBuf {
     path.into()
 }
 
+mod once;
+pub use once::{OnceError, Pin, RenewBy, Unsent};
+
 #[cfg(test)]
 mod tests;
 

@@ -38,8 +38,8 @@ pub mod sync;
 
 pub use catalog::CatalogWatch;
 pub use http::{
-    Client, Discovery, ImportingDocument, PublicError, PublicFailure, PublicResult, Renewal,
-    RetryPolicy, StreamingBody, VersionSnapshot,
+    Client, Discovery, ImportingDocument, OnceError, Pin, PublicError, PublicFailure, PublicResult,
+    RenewBy, Renewal, RetryPolicy, StreamingBody, Unsent, VersionSnapshot,
 };
 /// The bodies these calls carry, re-exported so a caller names one crate.
 ///
@@ -69,13 +69,13 @@ pub use koru_store_wire::{
 pub use koru_store_wire::{
     BatchId, CreateProfileWithWorkspace, Created, CreatedProfile, DeleteProfile, DeletedProfile,
     DeletedProfileListing, DeletionId, DocumentOutline, EnsureLiveWorkspace, EnsuredWorkspace,
-    Failure, FirstWorkspace, ImportQuery, LocalProfileRemoval, LocalProfileRestoration,
-    ManifestRef, NewDocument, NewProfile, NewWorkspace, OutlineHeading, PersonalAttributeValue,
-    PersonalAttributesResponse, ProfileAccountBindingOutcome, ProfileAccountClearOutcome,
-    ProfileAppearance, ProfileDeletionBatch, ProfileDeletionPreview, ProfileLifecycleInventory,
-    ProfileLifecycleInventoryItem, ProfileRestoreOutcome, ProvisionAccountProfile, RenameProfile,
-    RenameWorkspace, RestoreProfile, Status, Stopping, UnassignedReason, UnassignedWorkspace,
-    WelcomeProgress, WorkspaceAppearance, WorkspaceAuthority, WorkspaceAuthorityState,
-    WorkspaceAvailabilityIssue,
+    Failure, FirstWorkspace, ImportDocuments, ImportQuery, ImportedDocuments, LocalProfileRemoval,
+    LocalProfileRestoration, ManifestRef, NewDocument, NewProfile, NewWorkspace, OutlineHeading,
+    PersonalAttributeValue, PersonalAttributesResponse, ProfileAccountBindingOutcome,
+    ProfileAccountClearOutcome, ProfileAppearance, ProfileDeletionBatch, ProfileDeletionPreview,
+    ProfileLifecycleInventory, ProfileLifecycleInventoryItem, ProfileRestoreOutcome,
+    ProvisionAccountProfile, RenameProfile, RenameWorkspace, RestoreProfile, Status, Stopping,
+    UnassignedReason, UnassignedWorkspace, WelcomeProgress, WorkspaceAppearance,
+    WorkspaceAuthority, WorkspaceAuthorityState, WorkspaceAvailabilityIssue,
 };
 pub use sync::{Ack, Connection, Event};
