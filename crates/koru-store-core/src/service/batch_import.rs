@@ -520,6 +520,9 @@ fn decide<W: WorkspaceRepo + DocumentIndex>(
             }
         }
     };
+    // `contains` and `is_trashed` are the parent's page, not one entry of it:
+    // a Web clips with two entries is listed once, and in Trash when either
+    // entry is (D37, D46). A clip registered under it goes under its winner.
     if let Some(parent) = document.parent {
         if !open.manifest.contains(parent) {
             return Ok(Decision::Refuse(Error::bare(Code::DocumentNotFound)));

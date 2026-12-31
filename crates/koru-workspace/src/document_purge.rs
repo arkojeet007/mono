@@ -9,6 +9,8 @@ use koru_core::pages::purge::{Coverage, Event};
 use koru_core::{DocumentId, WorkspaceId};
 use std::{collections::BTreeMap, path::PathBuf, sync::mpsc};
 
+#[cfg(test)]
+mod two_entry_tests;
 mod worker;
 use worker::{Outcome, Source};
 
@@ -541,8 +543,16 @@ impl Workspace {
             .map(|entry| entry.id)
             .collect();
         for child in children {
+            // The end of the top level, counted as the Store's purge counts
+            // it. `usize::MAX` was refused by the tree as past the end, so a
+            // purged page with any child could never be suppressed.
+            let end = manifest
+                .entries()
+                .iter()
+                .filter(|entry| entry.parent.is_none())
+                .count();
             manifest
-                .move_document(child, None, usize::MAX)
+                .move_document(child, None, end)
                 .map_err(|e| e.to_string())?;
         }
         manifest.remove_document(id).map_err(|e| e.to_string())?;

@@ -914,3 +914,7 @@ fn history_answers_yes_no_and_unknown() {
     );
     assert_ne!(trimmed.history().held_before(folder), HeldBefore::No);
 }
+
+mod differential;
+mod oracle;
+mod two_entries;

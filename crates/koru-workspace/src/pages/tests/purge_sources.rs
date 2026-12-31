@@ -22,7 +22,10 @@ pub(super) struct SnapshotServer {
 }
 
 impl SnapshotServer {
-    pub(super) fn new(workspace: WorkspaceId, documents: [DocumentId; 2]) -> Self {
+    pub(super) fn new(
+        workspace: WorkspaceId,
+        documents: impl IntoIterator<Item = DocumentId>,
+    ) -> Self {
         let mut versions = HashMap::new();
         let snapshots: HashMap<_, _> = documents
             .into_iter()

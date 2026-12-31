@@ -86,22 +86,21 @@ impl Workspace {
         Some(base.join("purges").join(self.current?.to_storage()))
     }
 
+    /// What a removal of `root`'s page tree will take: the very walk
+    /// `remove_durable_page_tree` removes by, so the tombstone recorded first
+    /// names exactly what goes, through every entry of a page that has two
+    /// (web clipper D45).
     fn purge_subtree(&self, root: DocumentId) -> Option<Vec<DocumentId>> {
-        let entries = self.manifest.as_ref()?.entries();
-        let mut subtree = std::collections::HashSet::from([explore::store_document(root)]);
-        loop {
-            let before = subtree.len();
-            for entry in &entries {
-                if entry.parent.is_some_and(|parent| subtree.contains(&parent)) {
-                    subtree.insert(entry.id);
-                }
-            }
-            if before == subtree.len() {
-                break;
-            }
-        }
+        let manifest = self.manifest.as_ref()?;
+        let store_root = explore::store_document(root);
+        let subtree = if manifest.contains(store_root) {
+            manifest.subtree_of(store_root).ok()?
+        } else {
+            vec![store_root]
+        };
         let mut ids: Vec<_> = subtree.into_iter().map(explore::koru_document).collect();
         ids.sort_unstable();
+        ids.dedup();
         Some(ids)
     }
 

@@ -45,8 +45,22 @@
 //!   nothing here may assume a `DocumentId` maps to exactly one `TreeID`
 //!   without checking; [`Manifest::reindex`] resolves duplicates by keeping the
 //!   lowest `TreeID`, deterministically on every replica.
+//!
+//! ## Two entries for one id are one page
+//!
+//! Only a derived id can arrive twice — the web clipper's *Web clips* page and
+//! the task pages' documents (`page_document_id`) — because only there do two
+//! replicas mint the same id independently. The lowest `TreeID` is the
+//! page's entry: its title, kind and place. **Every other entry still counts
+//! as the same page** (web clipper D37, D45): its children are listed under
+//! the page, after the winner's; Trash on any entry is the page's Trash, and
+//! restore clears it on all; a parent check, an ancestor walk and a move see
+//! one parent; and removal takes every entry. A read writes nothing. A removal
+//! that would take another entry's children with a node it deletes moves that
+//! entry to safety first, inside the same change. Nothing stored changes, and
+//! a list with no duplicate behaves exactly as before.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use loro::{ExportMode, LoroDoc, LoroMap, LoroValue, TreeID, TreeParentId, ValueOrContainer};
 
@@ -109,6 +123,10 @@ pub(crate) struct EntryMetadata {
 pub struct Manifest {
     doc: LoroDoc,
     index: HashMap<DocumentId, TreeID>,
+    /// Every other live entry of an id that has more than one, lowest
+    /// `TreeID` first (D45). Empty for almost every list. Rebuilt with
+    /// `index`, and never persisted for the same reason.
+    others: HashMap<DocumentId, Vec<TreeID>>,
 }
 
 /// Whether a workspace's list once held an id: one of three answers, never
@@ -166,6 +184,7 @@ impl Manifest {
         Ok(Self {
             doc,
             index: HashMap::new(),
+            others: HashMap::new(),
         })
     }
 
@@ -176,6 +195,7 @@ impl Manifest {
         let mut manifest = Self {
             doc,
             index: HashMap::new(),
+            others: HashMap::new(),
         };
         manifest.reindex();
         Ok(manifest)
@@ -498,14 +518,15 @@ impl Manifest {
                     .as_deref()
                     .and_then(DocumentId::parse)
                     .ok_or_else(invalid)?;
-                if self.index.get(&pid) != Some(&parent) {
+                // Any entry of the parent's id is the parent (D45).
+                if !self.is_entry_of(pid, parent) {
                     return Err(invalid());
                 }
                 Some(pid)
             }
             _ => return Err(invalid()),
         };
-        let (trashed_at, trashed_by) = trash_state(&meta);
+        let (trashed_at, trashed_by) = self.trash_of(id, &meta);
         Ok(Some(EntryMetadata {
             id,
             parent,
@@ -702,13 +723,51 @@ impl Manifest {
             ));
         }
         let tid = self.tree_id(id)?;
-        let under = self.parent_of(parent)?;
+        let (under, index) = self.position_under(parent, index, tid)?;
         self.doc
             .get_tree(C_DOCUMENTS)
             .mov_to(tid, under, index)
             .map_err(loro_failed)?;
         self.doc.commit();
         Ok(())
+    }
+
+    /// Where a sibling index under `parent` lands physically.
+    ///
+    /// A parent with one entry is the index as given. A parent with more
+    /// speaks one coordinate across all of their children, the winner's
+    /// first, as the listing orders them (D45): the index falls in the first
+    /// entry whose children reach it, counted without the node being moved,
+    /// as `mov_to` counts. Past the end of all of them is left past the end
+    /// of the last, so `mov_to` refuses it as it refuses any index past the
+    /// end.
+    fn position_under(
+        &self,
+        parent: Option<DocumentId>,
+        index: usize,
+        moving: TreeID,
+    ) -> Result<(TreeParentId, usize)> {
+        let under = self.parent_of(parent)?;
+        let Some(others) = parent.and_then(|p| self.others.get(&p)) else {
+            return Ok((under, index));
+        };
+        let tree = self.doc.get_tree(C_DOCUMENTS);
+        let mut entries =
+            std::iter::once(under).chain(others.iter().map(|&t| TreeParentId::Node(t)));
+        let mut remaining = index;
+        let mut last = under;
+        for entry in entries.by_ref() {
+            last = entry;
+            let mut count = tree.children_num(entry).unwrap_or(0);
+            if tree.parent(moving) == Some(entry) {
+                count = count.saturating_sub(1);
+            }
+            if remaining <= count {
+                return Ok((entry, remaining));
+            }
+            remaining -= count;
+        }
+        Ok((last, remaining))
     }
 
     /// Put a document in the trash, and take it out again.
@@ -782,24 +841,33 @@ impl Manifest {
                 .count();
             self.move_document(id, None, root_end)?;
         }
-        let meta = self.meta_of(id)?;
-        if let Some(deletions) = deletion_map(&meta) {
-            let observed: Vec<String> = deletions.keys().map(|key| key.to_string()).collect();
-            for deletion in observed {
-                deletions.delete(&deletion).map_err(loro_failed)?;
+        // Every entry of the id: Trash on any of them is the page's (D46).
+        let tree = self.doc.get_tree(C_DOCUMENTS);
+        let mut metas = vec![self.meta_of(id)?];
+        for &other in self.others.get(&id).into_iter().flatten() {
+            metas.push(tree.get_meta(other).map_err(loro_failed)?);
+        }
+        for meta in &metas {
+            if let Some(deletions) = deletion_map(meta) {
+                let observed: Vec<String> = deletions.keys().map(|key| key.to_string()).collect();
+                for deletion in observed {
+                    deletions.delete(&deletion).map_err(loro_failed)?;
+                }
+            } else {
+                // A v1 manifest has only the legacy register. Clearing it
+                // preserves the old behavior and the first subsequent delete
+                // upgrades the manifest to the observed-remove representation.
+                meta.delete(K_TRASHED_AT).map_err(loro_failed)?;
+                meta.delete(K_TRASHED_BY).map_err(loro_failed)?;
             }
-        } else {
-            // A v1 manifest has only the legacy register. Clearing it preserves
-            // the old behavior and the first subsequent delete upgrades the
-            // manifest to the observed-remove representation.
-            meta.delete(K_TRASHED_AT).map_err(loro_failed)?;
-            meta.delete(K_TRASHED_BY).map_err(loro_failed)?;
         }
         self.doc
             .get_map(C_META)
             .insert(K_SCHEMA, CRDT_SCHEMA_VERSION)
             .map_err(loro_failed)?;
-        write_trash_hint(&meta, active_deletions(&meta))?;
+        for meta in &metas {
+            write_trash_hint(meta, active_deletions(meta))?;
+        }
         self.doc.commit();
         Ok(())
     }
@@ -849,11 +917,16 @@ impl Manifest {
             if self.index.get(&cur_id) != Some(&cur) {
                 return false;
             }
-            if trash_state(&meta).0.is_some() {
+            if self.trash_of(cur_id, &meta).0.is_some() {
                 trashed = true;
             }
             match tree.parent(cur) {
-                Some(TreeParentId::Node(parent)) => cur = parent,
+                // The parent is its id's page, whichever entry holds the
+                // child (D45). A parent with no readable id ends the walk.
+                Some(TreeParentId::Node(parent)) => match node_id(&tree, parent) {
+                    Some(pid) if self.is_entry_of(pid, parent) => cur = self.index[&pid],
+                    _ => return false,
+                },
                 _ => return trashed,
             }
         }
@@ -865,18 +938,69 @@ impl Manifest {
     /// This unregisters it; it does not delete its bytes. Reclaiming those is
     /// the persistence layer's decision, and keeping the two separate is what
     /// makes an accidental unregister recoverable.
+    ///
+    /// **Every entry of the id, and of every id under it, goes** (D45): the
+    /// page and its children, listed and not, never half of a page. What is
+    /// returned is [`subtree_of`](Self::subtree_of), the walk the listing
+    /// makes.
+    ///
+    /// **Nothing outside that walk goes with it.** Deleting a node deletes
+    /// everything physically under it, and another entry of a page that stays
+    /// can sit there — the second *Web clips* of two, moved into a folder that
+    /// is now removed. Its children belong to the page that stays, so that
+    /// entry is first moved under the page's own entry, or to the top level
+    /// where that cannot hold it, in this same change. A read never does
+    /// this; only the removal that would otherwise take them.
     pub fn remove_document(&mut self, id: DocumentId) -> Result<Vec<DocumentId>> {
         self.writable()?;
-        let tid = self.tree_id(id)?;
-        let mut removed = self.subtree(tid);
-        removed.push(id);
-        self.doc
-            .get_tree(C_DOCUMENTS)
-            .delete(tid)
+        let removed = self.subtree_of(id)?;
+        let gone: HashSet<DocumentId> = removed.iter().copied().collect();
+        let doomed: HashSet<TreeID> = gone
+            .iter()
+            .flat_map(|&g| self.entries_of(g).collect::<Vec<_>>())
+            .collect();
+        let tree = self.doc.get_tree(C_DOCUMENTS);
+        // Each pass moves one branch out from under a doomed node, to a place
+        // no doomed node is above; a moved branch never goes back. Bounded by
+        // the number of nodes all the same.
+        for _ in 0..=tree.nodes().len() {
+            let Some((branch, branch_id)) = self.first_survivor_under(&tree, &doomed, &gone) else {
+                break;
+            };
+            let home = self
+                .index
+                .get(&branch_id)
+                .copied()
+                .filter(|&home| home != branch && self.is_safe(&tree, home, &doomed, branch));
+            match home {
+                Some(home) => tree.mov(branch, TreeParentId::Node(home)),
+                None => tree.mov(branch, TreeParentId::Root),
+            }
             .map_err(loro_failed)?;
+        }
+        let mut tops: Vec<TreeID> = doomed
+            .iter()
+            .copied()
+            .filter(|&node| !self.has_ancestor_in(&tree, node, &doomed))
+            .collect();
+        tops.sort();
+        for top in tops {
+            tree.delete(top).map_err(loro_failed)?;
+        }
         self.doc.commit();
         self.reindex();
         Ok(removed)
+    }
+
+    /// The ids [`remove_document`](Self::remove_document) would remove: `id`
+    /// last, after everything listed under it, through every entry of each
+    /// page. One walk for a removal and for anything that records what a
+    /// removal will take, so the two cannot disagree.
+    pub fn subtree_of(&self, id: DocumentId) -> Result<Vec<DocumentId>> {
+        self.tree_id(id)?;
+        let mut out = self.subtree(id);
+        out.push(id);
+        Ok(out)
     }
 
     pub fn contains(&self, id: DocumentId) -> bool {
@@ -925,7 +1049,13 @@ impl Manifest {
     pub fn entries(&self) -> Vec<DocumentEntry> {
         let tree = self.doc.get_tree(C_DOCUMENTS);
         let mut out = Vec::new();
-        self.collect(&tree, TreeParentId::Root, None, &mut out);
+        self.collect(
+            &tree,
+            &[TreeParentId::Root],
+            None,
+            &mut HashSet::new(),
+            &mut out,
+        );
         out
     }
 
@@ -941,128 +1071,141 @@ impl Manifest {
         let mut trashed = Vec::new();
         self.collect_partitioned(
             &tree,
-            TreeParentId::Root,
+            &[TreeParentId::Root],
             None,
             false,
+            &mut HashSet::new(),
             &mut live,
             &mut trashed,
         );
         (live, trashed)
     }
 
+    /// The children of a page, through every entry it has (`unders`): the
+    /// winner's in tree order, then each other entry's, by tree id (D45).
+    /// An ordinal counts every physical child before it across those
+    /// entries, listed or not, so a page with one entry keeps the ordinals
+    /// it always had and [`move_document`](Self::move_document) speaks the
+    /// same coordinate. `seen` lists each id once, whatever the tree holds.
     fn collect(
         &self,
         tree: &loro::LoroTree,
-        under: TreeParentId,
+        unders: &[TreeParentId],
         parent: Option<DocumentId>,
+        seen: &mut HashSet<DocumentId>,
         out: &mut Vec<DocumentEntry>,
     ) {
-        let children = tree.children(under).unwrap_or_default();
-        for (ordinal, tid) in children.into_iter().enumerate() {
-            if tree.is_node_deleted(&tid).unwrap_or(false) {
-                continue;
+        let mut offset = 0;
+        for &under in unders {
+            let children = tree.children(under).unwrap_or_default();
+            let count = children.len();
+            for (ordinal, tid) in children.into_iter().enumerate() {
+                let Some((id, meta)) = self.listed(tree, tid) else {
+                    continue;
+                };
+                if !seen.insert(id) {
+                    continue;
+                }
+                let (trashed_at, trashed_by) = self.trash_of(id, &meta);
+                out.push(DocumentEntry {
+                    id,
+                    parent,
+                    ordinal: (offset + ordinal) as u32,
+                    title: meta.get(K_TITLE).and_then(as_string).unwrap_or_default(),
+                    kind: meta.get(K_KIND).and_then(as_string).unwrap_or_default(),
+                    mime: meta.get(K_MIME).and_then(as_string),
+                    note: meta
+                        .get(K_NOTE_DOC)
+                        .and_then(as_string)
+                        .as_deref()
+                        .and_then(DocumentId::parse),
+                    // **Reported, not filtered.** One walk serves both the
+                    // listing and the trash; a `collect` that dropped trashed
+                    // rows would leave the bin unlistable and its children
+                    // unreachable.
+                    trashed_at,
+                    trashed_by,
+                });
+                self.collect(tree, &self.unders_of(id), Some(id), seen, out);
             }
-            let Ok(meta) = tree.get_meta(tid) else {
-                continue;
-            };
-            let Some(id) = meta
-                .get(K_DOC_ID)
-                .and_then(as_string)
-                .as_deref()
-                .and_then(DocumentId::parse)
-            else {
-                // A node with no readable id is not addressable and cannot be
-                // reported. Skipped rather than fatal: one malformed row must
-                // not make a workspace unlistable.
-                continue;
-            };
-            // A duplicate id would produce two rows for one document. The
-            // index already picked a winner; anything else is a stray.
-            if self.index.get(&id) != Some(&tid) {
-                continue;
-            }
-            let (trashed_at, trashed_by) = trash_state(&meta);
-            out.push(DocumentEntry {
-                id,
-                parent,
-                ordinal: ordinal as u32,
-                title: meta.get(K_TITLE).and_then(as_string).unwrap_or_default(),
-                kind: meta.get(K_KIND).and_then(as_string).unwrap_or_default(),
-                mime: meta.get(K_MIME).and_then(as_string),
-                note: meta
-                    .get(K_NOTE_DOC)
-                    .and_then(as_string)
-                    .as_deref()
-                    .and_then(DocumentId::parse),
-                // **Reported, not filtered.** One walk serves both the listing
-                // and the trash; a `collect` that dropped trashed rows would
-                // leave the bin unlistable and its children unreachable.
-                trashed_at,
-                trashed_by,
-            });
-            self.collect(tree, TreeParentId::Node(tid), Some(id), out);
+            offset += count;
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn collect_partitioned(
         &self,
         tree: &loro::LoroTree,
-        under: TreeParentId,
+        unders: &[TreeParentId],
         parent: Option<DocumentId>,
         ancestor_trashed: bool,
+        seen: &mut HashSet<DocumentId>,
         live: &mut Vec<DocumentEntry>,
         trashed: &mut Vec<DocumentEntry>,
     ) {
-        let children = tree.children(under).unwrap_or_default();
-        for (ordinal, tid) in children.into_iter().enumerate() {
-            if tree.is_node_deleted(&tid).unwrap_or(false) {
-                continue;
+        let mut offset = 0;
+        for &under in unders {
+            let children = tree.children(under).unwrap_or_default();
+            let count = children.len();
+            for (ordinal, tid) in children.into_iter().enumerate() {
+                let Some((id, meta)) = self.listed(tree, tid) else {
+                    continue;
+                };
+                if !seen.insert(id) {
+                    continue;
+                }
+                let (trashed_at, trashed_by) = self.trash_of(id, &meta);
+                let entry = DocumentEntry {
+                    id,
+                    parent,
+                    ordinal: (offset + ordinal) as u32,
+                    title: meta.get(K_TITLE).and_then(as_string).unwrap_or_default(),
+                    kind: meta.get(K_KIND).and_then(as_string).unwrap_or_default(),
+                    mime: meta.get(K_MIME).and_then(as_string),
+                    note: meta
+                        .get(K_NOTE_DOC)
+                        .and_then(as_string)
+                        .as_deref()
+                        .and_then(DocumentId::parse),
+                    trashed_at,
+                    trashed_by,
+                };
+                let entry_trashed = ancestor_trashed || entry.trashed_at.is_some();
+                if entry_trashed {
+                    trashed.push(entry);
+                } else {
+                    live.push(entry);
+                }
+                self.collect_partitioned(
+                    tree,
+                    &self.unders_of(id),
+                    Some(id),
+                    entry_trashed,
+                    seen,
+                    live,
+                    trashed,
+                );
             }
-            let Ok(meta) = tree.get_meta(tid) else {
-                continue;
-            };
-            let Some(id) = meta
-                .get(K_DOC_ID)
-                .and_then(as_string)
-                .as_deref()
-                .and_then(DocumentId::parse)
-            else {
-                continue;
-            };
-            if self.index.get(&id) != Some(&tid) {
-                continue;
-            }
-            let (trashed_at, trashed_by) = trash_state(&meta);
-            let entry = DocumentEntry {
-                id,
-                parent,
-                ordinal: ordinal as u32,
-                title: meta.get(K_TITLE).and_then(as_string).unwrap_or_default(),
-                kind: meta.get(K_KIND).and_then(as_string).unwrap_or_default(),
-                mime: meta.get(K_MIME).and_then(as_string),
-                note: meta
-                    .get(K_NOTE_DOC)
-                    .and_then(as_string)
-                    .as_deref()
-                    .and_then(DocumentId::parse),
-                trashed_at,
-                trashed_by,
-            };
-            let entry_trashed = ancestor_trashed || entry.trashed_at.is_some();
-            if entry_trashed {
-                trashed.push(entry);
-            } else {
-                live.push(entry);
-            }
-            self.collect_partitioned(
-                tree,
-                TreeParentId::Node(tid),
-                Some(id),
-                entry_trashed,
-                live,
-                trashed,
-            );
+            offset += count;
         }
+    }
+
+    /// A node the listing shows: live, with a readable id, and its id's
+    /// winning entry. Another entry of an id is not a row of its own; its
+    /// children are listed under the winner. A node with no readable id is
+    /// not addressable and cannot be reported: skipped rather than fatal, so
+    /// one malformed row does not make a workspace unlistable.
+    fn listed(&self, tree: &loro::LoroTree, tid: TreeID) -> Option<(DocumentId, LoroMap)> {
+        if tree.is_node_deleted(&tid).unwrap_or(false) {
+            return None;
+        }
+        let meta = tree.get_meta(tid).ok()?;
+        let id = meta
+            .get(K_DOC_ID)
+            .and_then(as_string)
+            .as_deref()
+            .and_then(DocumentId::parse)?;
+        (self.index.get(&id) == Some(&tid)).then_some((id, meta))
     }
 
     // ------------------------------------------------------------ internals
@@ -1074,9 +1217,13 @@ impl Manifest {
     /// two nodes claim one `DocumentId` — possible, since there is no mergeable
     /// `LoroTree::create` — the **lowest `TreeID` wins**, which every replica
     /// computes identically, so they agree without exchanging anything.
+    ///
+    /// Every other live entry of an id is kept too, in `others`, lowest first:
+    /// the same page, which the reads and checks below follow (D45).
     fn reindex(&mut self) {
         let tree = self.doc.get_tree(C_DOCUMENTS);
         let mut index: HashMap<DocumentId, TreeID> = HashMap::new();
+        let mut others: HashMap<DocumentId, Vec<TreeID>> = HashMap::new();
         for tid in tree.nodes() {
             if tree.is_node_deleted(&tid).unwrap_or(false) {
                 continue;
@@ -1092,16 +1239,25 @@ impl Manifest {
             else {
                 continue;
             };
-            index
-                .entry(id)
-                .and_modify(|winner| {
-                    if tid < *winner {
-                        *winner = tid;
-                    }
-                })
-                .or_insert(tid);
+            match index.get_mut(&id) {
+                Some(winner) => {
+                    let loser = if tid < *winner {
+                        std::mem::replace(winner, tid)
+                    } else {
+                        tid
+                    };
+                    others.entry(id).or_default().push(loser);
+                }
+                None => {
+                    index.insert(id, tid);
+                }
+            }
+        }
+        for entries in others.values_mut() {
+            entries.sort();
         }
         self.index = index;
+        self.others = others;
     }
 
     fn tree_id(&self, id: DocumentId) -> Result<TreeID> {
@@ -1125,47 +1281,175 @@ impl Manifest {
         }
     }
 
+    /// The ids above `id`, nearest first, through each parent's page rather
+    /// than the entry that happens to hold the child (D45). Two entries make
+    /// a cycle possible that the tree itself cannot hold, so the walk keeps
+    /// the nodes it passed and refuses to go round.
     fn ancestors(&self, id: DocumentId) -> Result<Vec<DocumentId>> {
         let tree = self.doc.get_tree(C_DOCUMENTS);
         let mut out = Vec::new();
         let mut cur = self.tree_id(id)?;
+        let mut passed = HashSet::from([cur]);
         while let Some(TreeParentId::Node(p)) = tree.parent(cur) {
-            if let Ok(meta) = tree.get_meta(p)
-                && let Some(pid) = meta
-                    .get(K_DOC_ID)
-                    .and_then(as_string)
-                    .as_deref()
-                    .and_then(DocumentId::parse)
-            {
-                out.push(pid);
+            let next = match node_id(&tree, p) {
+                Some(pid) => {
+                    out.push(pid);
+                    match self.index.get(&pid) {
+                        Some(&page) if self.is_entry_of(pid, p) => page,
+                        _ => p,
+                    }
+                }
+                None => p,
+            };
+            if !passed.insert(next) {
+                return Err(Error::new(
+                    Code::InvalidRequest,
+                    "the list's parents go round in a cycle",
+                ));
             }
-            cur = p;
+            cur = next;
         }
         Ok(out)
     }
 
-    fn subtree(&self, tid: TreeID) -> Vec<DocumentId> {
+    /// Everything under `id`'s page, through every entry of it and of each
+    /// page below. Another entry of an id found here is not followed: that
+    /// page is where its winner is. A node with no readable id is walked
+    /// through, as it always was.
+    fn subtree(&self, id: DocumentId) -> Vec<DocumentId> {
         let tree = self.doc.get_tree(C_DOCUMENTS);
         let mut out = Vec::new();
-        let mut stack = vec![tid];
+        let mut seen = HashSet::from([id]);
+        let mut stack: Vec<TreeID> = self.entries_of(id).collect();
+        stack.reverse();
         while let Some(cur) = stack.pop() {
             for child in tree.children(TreeParentId::Node(cur)).unwrap_or_default() {
                 if tree.is_node_deleted(&child).unwrap_or(false) {
                     continue;
                 }
-                if let Ok(meta) = tree.get_meta(child)
-                    && let Some(id) = meta
-                        .get(K_DOC_ID)
-                        .and_then(as_string)
-                        .as_deref()
-                        .and_then(DocumentId::parse)
-                {
-                    out.push(id);
+                match node_id(&tree, child) {
+                    Some(cid) => {
+                        if self.index.get(&cid) != Some(&child) || !seen.insert(cid) {
+                            continue;
+                        }
+                        out.push(cid);
+                        stack.push(child);
+                        stack.extend(self.others.get(&cid).into_iter().flatten());
+                    }
+                    None => stack.push(child),
                 }
-                stack.push(child);
             }
         }
         out
+    }
+
+    /// Every live entry of `id`: its winner, then the others.
+    fn entries_of(&self, id: DocumentId) -> impl Iterator<Item = TreeID> + '_ {
+        self.index
+            .get(&id)
+            .into_iter()
+            .chain(self.others.get(&id).into_iter().flatten())
+            .copied()
+    }
+
+    /// Where the listing looks for `id`'s children.
+    fn unders_of(&self, id: DocumentId) -> Vec<TreeParentId> {
+        self.entries_of(id).map(TreeParentId::Node).collect()
+    }
+
+    fn is_entry_of(&self, id: DocumentId, tid: TreeID) -> bool {
+        self.index.get(&id) == Some(&tid)
+            || self
+                .others
+                .get(&id)
+                .is_some_and(|others| others.contains(&tid))
+    }
+
+    /// The page's Trash: its own entry's, or with several entries the latest
+    /// active deletion on any of them (D46). `meta` is the winner's.
+    fn trash_of(&self, id: DocumentId, meta: &LoroMap) -> (Option<Timestamp>, Option<String>) {
+        let Some(others) = self.others.get(&id) else {
+            return trash_state(meta);
+        };
+        let tree = self.doc.get_tree(C_DOCUMENTS);
+        std::iter::once(trash_state(meta))
+            .chain(
+                others
+                    .iter()
+                    .filter_map(|&other| tree.get_meta(other).ok())
+                    .map(|meta| trash_state(&meta)),
+            )
+            .filter(|(at, _)| at.is_some())
+            .max_by_key(|(at, _)| at.map(|at| at.millis()))
+            .unwrap_or((None, None))
+    }
+
+    /// The highest live node under a doomed one whose page stays: another
+    /// entry of a page outside the removal, or anything else with an id the
+    /// removal does not name.
+    fn first_survivor_under(
+        &self,
+        tree: &loro::LoroTree,
+        doomed: &HashSet<TreeID>,
+        gone: &HashSet<DocumentId>,
+    ) -> Option<(TreeID, DocumentId)> {
+        let mut tops: Vec<TreeID> = doomed
+            .iter()
+            .copied()
+            .filter(|&node| !self.has_ancestor_in(tree, node, doomed))
+            .collect();
+        tops.sort();
+        let mut stack = tops;
+        while let Some(cur) = stack.pop() {
+            for child in tree.children(TreeParentId::Node(cur)).unwrap_or_default() {
+                if tree.is_node_deleted(&child).unwrap_or(false) {
+                    continue;
+                }
+                match node_id(tree, child) {
+                    Some(cid) if !gone.contains(&cid) => return Some((child, cid)),
+                    _ => stack.push(child),
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether `node` has a doomed node above it.
+    fn has_ancestor_in(
+        &self,
+        tree: &loro::LoroTree,
+        node: TreeID,
+        doomed: &HashSet<TreeID>,
+    ) -> bool {
+        let mut cur = node;
+        while let Some(TreeParentId::Node(parent)) = tree.parent(cur) {
+            if doomed.contains(&parent) {
+                return true;
+            }
+            cur = parent;
+        }
+        false
+    }
+
+    /// Whether a branch moved under `home` is out of the removal's way: no
+    /// doomed node is `home` or above it, and the branch is not.
+    fn is_safe(
+        &self,
+        tree: &loro::LoroTree,
+        home: TreeID,
+        doomed: &HashSet<TreeID>,
+        branch: TreeID,
+    ) -> bool {
+        let mut cur = home;
+        loop {
+            if cur == branch || doomed.contains(&cur) {
+                return false;
+            }
+            match tree.parent(cur) {
+                Some(TreeParentId::Node(parent)) => cur = parent,
+                _ => return true,
+            }
+        }
     }
 
     fn meta_string(&self, key: &str) -> Option<String> {
@@ -1272,6 +1556,16 @@ fn write_trash_hint(meta: &LoroMap, deletions: Vec<ActiveDeletion>) -> Result<()
         meta.delete(K_TRASHED_BY).map_err(loro_failed)?;
     }
     Ok(())
+}
+
+/// The id a node names, if it can be read.
+fn node_id(tree: &loro::LoroTree, tid: TreeID) -> Option<DocumentId> {
+    tree.get_meta(tid)
+        .ok()?
+        .get(K_DOC_ID)
+        .and_then(as_string)
+        .as_deref()
+        .and_then(DocumentId::parse)
 }
 
 fn as_string(v: ValueOrContainer) -> Option<String> {

@@ -24,6 +24,7 @@ mod ownership;
 #[cfg(feature = "disk-tests")]
 mod restart;
 mod together;
+mod two_entries;
 
 #[derive(Clone)]
 struct Memory(Rc<SqliteBackend>);

@@ -14,6 +14,7 @@ use super::*;
 use crate::store::revisions::{DiskFs, discover};
 
 mod purge_sources;
+mod two_entries;
 
 /// A workspace that believes it is open on a store at `root`, with no store
 /// there: a registration fails at once, which is the branch these tests are
