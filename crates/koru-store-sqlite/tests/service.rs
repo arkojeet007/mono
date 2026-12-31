@@ -1814,10 +1814,58 @@ fn remote_cross_workspace_move_releases_the_old_derived_location() {
         .unwrap();
     f.store.flush(source, source_manifest, at(3)).unwrap();
     assert_eq!(f.store.locate(document).unwrap(), None);
+
+    // Nothing locates the page now, and the source still holds its bytes. A
+    // retry of the import that first made it, into the source, must not list
+    // it there again: the source's list held it and let it go (web clipper
+    // D34, row S3).
+    let source_before =
+        Manifest::from_snapshot(&f.store.snapshot(source, source_manifest).unwrap())
+            .unwrap()
+            .version();
+    let (outcomes, delta) = f
+        .store
+        .import_documents(
+            source,
+            vec![importing(
+                document,
+                "Moved",
+                None,
+                a_page_snapshot("retried"),
+            )],
+            at(4),
+        )
+        .unwrap();
+    assert_eq!(
+        outcomes[0].as_ref().unwrap_err().code(),
+        Code::DocumentExists
+    );
+    assert!(delta.is_empty());
+    let source_after =
+        Manifest::from_snapshot(&f.store.snapshot(source, source_manifest).unwrap()).unwrap();
+    assert_eq!(
+        source_after.version(),
+        source_before,
+        "the source's list is unchanged"
+    );
+    assert!(!source_after.contains(document));
+    assert_eq!(
+        f.store.locate(document).unwrap(),
+        None,
+        "no location recorded"
+    );
+
     f.store
         .provision_replica_document(target, document, at(4))
         .unwrap();
     assert_eq!(f.store.locate(document).unwrap(), Some(target));
+    let target_entry = Manifest::from_snapshot(&f.store.snapshot(target, target_manifest).unwrap())
+        .unwrap()
+        .entries()
+        .into_iter()
+        .find(|entry| entry.id == document)
+        .expect("the target's page is intact");
+    assert_eq!(target_entry.title, "Moved");
 }
 
 #[test]

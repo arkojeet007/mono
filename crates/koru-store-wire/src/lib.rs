@@ -497,9 +497,24 @@ pub struct Created {
 /// Each entry is what `POST /v1/workspaces/{id}/documents` takes for an
 /// import, so it must carry its `id` and its `snapshot`. Entries are taken in
 /// order, and one may name an earlier one as its `parent`.
+///
+/// Sent again with the same ids, a batch finishes what an interrupted try
+/// left and stores nothing twice. An id the workspace's list once held, one
+/// another workspace owns, or one removed for good is refused.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ImportDocuments {
     pub documents: Vec<NewDocument>,
+    /// Store every entry or none (`documents-import-together-v1`).
+    ///
+    /// With it, one refusal stores nothing and every entry answers with that
+    /// refusal's code and message. An entry that another entry names as its
+    /// `parent` and that the workspace already lists outside Trash counts as
+    /// done: it answers `document_exists`, is left exactly as it is, and the
+    /// entries under it are stored. Every entry's parent must be listed and
+    /// outside Trash when the Store writes. A Store without the capability
+    /// ignores the field, so a caller checks the capability first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub together: bool,
 }
 
 /// What a batch import answers with: one entry per document sent, in the

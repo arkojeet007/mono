@@ -84,7 +84,7 @@ pub use ids::{
     UserScopeId, WorkspaceId,
 };
 pub use lifecycle::{CheckpointPolicy, CommitWindow, LiveDocument, checksum};
-pub use manifest::Manifest;
+pub use manifest::{HeldBefore, Manifest, ManifestHistory};
 pub use model::{
     ApiClient, Blob, BlobHash, DocumentEntry, DocumentKind, Lineage, LineageKind, Profile, Scope,
     Timestamp, Workspace,

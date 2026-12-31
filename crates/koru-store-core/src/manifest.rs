@@ -111,6 +111,40 @@ pub struct Manifest {
     index: HashMap<DocumentId, TreeID>,
 }
 
+/// Whether a workspace's list once held an id: one of three answers, never
+/// two (web clipper D43). See [`Manifest::history`].
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum HeldBefore {
+    /// A removed entry of this list names the id.
+    Yes,
+    /// The history is complete and no removed entry names it.
+    No,
+    /// The history is trimmed, or a removed entry's id cannot be read, and
+    /// nothing readable names it. Not evidence either way.
+    Unknown,
+}
+
+/// The ids a list once held and let go, read once. See [`Manifest::history`].
+#[derive(Clone, Debug)]
+pub struct ManifestHistory {
+    removed: std::collections::HashSet<DocumentId>,
+    complete: bool,
+}
+
+impl ManifestHistory {
+    /// Whether the list this was read from once held `id`. Says nothing
+    /// about whether it holds it now; ask [`Manifest::contains`] for that.
+    pub fn held_before(&self, id: DocumentId) -> HeldBefore {
+        if self.removed.contains(&id) {
+            HeldBefore::Yes
+        } else if self.complete {
+            HeldBefore::No
+        } else {
+            HeldBefore::Unknown
+        }
+    }
+}
+
 impl Manifest {
     // ------------------------------------------------------------ lifecycle
 
@@ -847,6 +881,40 @@ impl Manifest {
 
     pub fn contains(&self, id: DocumentId) -> bool {
         self.index.contains_key(&id)
+    }
+
+    /// What this list's history says about the ids it no longer holds, read
+    /// once so that a batch asks it per entry without walking the tree again.
+    ///
+    /// A removed entry stays in the tree as a deleted node with its fields,
+    /// so a complete history can answer "did this list ever hold that id".
+    /// A trimmed one cannot: a list whose history was cut (`is_shallow`), or
+    /// a removed node whose id cannot be read, makes every id it does not
+    /// name **unknown** rather than "never held" (web clipper D43). Used by
+    /// the batch import and the clip lookup only; which bundles may be
+    /// restored is decided elsewhere and is not changed by this.
+    pub fn history(&self) -> ManifestHistory {
+        let tree = self.doc.get_tree(C_DOCUMENTS);
+        let mut removed = std::collections::HashSet::new();
+        let mut complete = !self.doc.is_shallow();
+        for tid in tree.nodes() {
+            if !tree.is_node_deleted(&tid).unwrap_or(true) {
+                continue;
+            }
+            let id = tree.get_meta(tid).ok().and_then(|meta| {
+                meta.get(K_DOC_ID)
+                    .and_then(as_string)
+                    .as_deref()
+                    .and_then(DocumentId::parse)
+            });
+            match id {
+                Some(id) => {
+                    removed.insert(id);
+                }
+                None => complete = false,
+            }
+        }
+        ManifestHistory { removed, complete }
     }
 
     /// Every document, in tree order, as the rows the SQL mirror holds.

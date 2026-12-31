@@ -10,6 +10,7 @@ mod commit_retry;
 mod creation_origin;
 mod inspection;
 mod preparation;
+mod web_clip;
 
 #[test]
 fn missing_position_repair_preserves_content_and_existing_positions() {

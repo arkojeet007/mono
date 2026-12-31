@@ -22829,13 +22829,17 @@
         "type": "object"
       },
       "ImportDocuments": {
-        "description": "`POST /v1/workspaces/{id}/documents/import`: many documents registered\nas one change to the workspace's list.\n\nEach entry is what `POST /v1/workspaces/{id}/documents` takes for an\nimport, so it must carry its `id` and its `snapshot`. Entries are taken in\norder, and one may name an earlier one as its `parent`.",
+        "description": "`POST /v1/workspaces/{id}/documents/import`: many documents registered\nas one change to the workspace's list.\n\nEach entry is what `POST /v1/workspaces/{id}/documents` takes for an\nimport, so it must carry its `id` and its `snapshot`. Entries are taken in\norder, and one may name an earlier one as its `parent`.\n\nSent again with the same ids, a batch finishes what an interrupted try\nleft and stores nothing twice. An id the workspace's list once held, one\nanother workspace owns, or one removed for good is refused.",
         "properties": {
           "documents": {
             "items": {
               "$ref": "#/components/schemas/NewDocument"
             },
             "type": "array"
+          },
+          "together": {
+            "description": "Store every entry or none (`documents-import-together-v1`).\n\nWith it, one refusal stores nothing and every entry answers with that\nrefusal's code and message. An entry that another entry names as its\n`parent` and that the workspace already lists outside Trash counts as\ndone: it answers `document_exists`, is left exactly as it is, and the\nentries under it are stored. Every entry's parent must be listed and\noutside Trash when the Store writes. A Store without the capability\nignores the field, so a caller checks the capability first.",
+            "type": "boolean"
           }
         },
         "required": [

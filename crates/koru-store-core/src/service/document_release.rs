@@ -16,6 +16,53 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         Ok(self.catalog.state(&key(workspace, document))?.is_some())
     }
 
+    /// Every id a purge event in this workspace's system documents names.
+    ///
+    /// The batch import refuses these (web clipper P5, row S5) before the
+    /// Store has frozen them: a removal that is recorded but not yet carried
+    /// out is already a removal for good. Read from the live list's system
+    /// entries, not the SQL projection, and from live system documents, so
+    /// an accepted event still waiting to be written counts too; refusing on
+    /// it can only refuse more. A system entry whose body has not arrived
+    /// yet holds no evidence and is skipped, as the freeze skips it.
+    pub(super) fn purge_events(
+        &mut self,
+        workspace: WorkspaceId,
+    ) -> Result<std::collections::HashSet<DocumentId>> {
+        self.ensure_open(workspace)?;
+        let systems: Vec<DocumentId> = self.open[&workspace]
+            .manifest
+            .entries()
+            .into_iter()
+            .filter(|entry| entry.kind == "koru-system")
+            .map(|entry| entry.id)
+            .collect();
+        let mut purged = std::collections::HashSet::new();
+        for system in systems {
+            let snapshot = match self.snapshot(workspace, system) {
+                Ok(snapshot) => snapshot,
+                Err(error) if error.code() == Code::DocumentNotFound => continue,
+                Err(error) => return Err(error),
+            };
+            let doc = LoroDoc::new();
+            doc.import(&snapshot)
+                .map_err(|_| Error::bare(Code::CorruptState))?;
+            let Some(ValueOrContainer::Container(container)) = doc.get_map("pages").get("purged")
+            else {
+                continue;
+            };
+            let map = container
+                .into_map()
+                .map_err(|_| Error::bare(Code::CorruptState))?;
+            for key in map.keys() {
+                if let Some(id) = DocumentId::parse(&key) {
+                    purged.insert(id);
+                }
+            }
+        }
+        Ok(purged)
+    }
+
     /// Returns a durable source snapshot after permanently refusing further
     /// writes to this identity. A retained system tombstone is mandatory.
     pub fn freeze_document_purge(

@@ -958,6 +958,10 @@ pub async fn create_document(
 /// the single-document route pays each of those per document. A document the
 /// Store refuses is answered in its own entry; the request fails only when
 /// the list itself could not be committed, and then nothing was stored.
+///
+/// With `together`, a malformed entry refuses the whole request here,
+/// before the Store sees any of it: nothing is written and nothing is sent
+/// to the room.
 pub async fn import_documents(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<Caller>,
@@ -966,6 +970,22 @@ pub async fn import_documents(
 ) -> ApiResult<Json<ImportedDocuments>> {
     caller.require(Scope::EditDocuments)?;
     let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
+    let together = body.together;
+    let malformed = || ImportedDocument {
+        id: None,
+        code: Some(Code::InvalidRequest.as_str().to_owned()),
+        message: Some("a batch import entry needs an id and a snapshot".to_owned()),
+    };
+    if together
+        && body
+            .documents
+            .iter()
+            .any(|document| document.id.is_none() || document.snapshot.is_none())
+    {
+        return Ok(Json(ImportedDocuments {
+            documents: body.documents.iter().map(|_| malformed()).collect(),
+        }));
+    }
     // An entry without an id or a snapshot is refused in its own slot; the
     // rest keep their order.
     let mut answers: Vec<Option<ImportedDocument>> = Vec::with_capacity(body.documents.len());
@@ -985,14 +1005,15 @@ pub async fn import_documents(
                     snapshot,
                 });
             }
-            _ => answers.push(Some(ImportedDocument {
-                id: None,
-                code: Some(Code::InvalidRequest.as_str().to_owned()),
-                message: Some("a batch import entry needs an id and a snapshot".to_owned()),
-            })),
+            _ => answers.push(Some(malformed())),
         }
     }
-    let (outcomes, delta) = lock(&state)?.import_documents(workspace, taken, now())?;
+    let mode = if together {
+        koru_store_core::service::BatchImportMode::Together
+    } else {
+        koru_store_core::service::BatchImportMode::EachOnItsOwn
+    };
+    let (outcomes, delta) = lock(&state)?.import_documents_with(workspace, taken, mode, now())?;
     let mut outcomes = outcomes.into_iter();
     let documents = answers
         .into_iter()
@@ -1017,7 +1038,8 @@ pub async fn import_documents(
         })
         .collect();
     // After the commit, to everyone in the manifest room, as a single
-    // create does; nothing when nothing was added.
+    // create does; nothing when the list did not change. When the Store first
+    // wrote an earlier change that was never sent on, this carries it too.
     if !delta.is_empty() {
         state.broadcast_manifest(workspace, delta);
         state.notify_replication();
@@ -2220,3 +2242,5 @@ pub use transport_settings::{
 };
 #[cfg(test)]
 mod version_tests;
+#[cfg(test)]
+mod web_clip_import_tests;

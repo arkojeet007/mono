@@ -875,3 +875,42 @@ fn an_attributed_commit_carries_its_message_and_nothing_else_does() {
         .unwrap();
     assert_eq!(commit_messages(&follower), messages);
 }
+
+/// Web clipper D43: whether a list once held an id has three answers. A
+/// removed entry, and every entry under it, stays readable in a full history;
+/// a trimmed one cannot vouch for an id it does not name.
+#[test]
+fn history_answers_yes_no_and_unknown() {
+    let mut m = fresh();
+    let (folder, child, kept) = (DocumentId::new(), DocumentId::new(), DocumentId::new());
+    m.add_document(folder, "Folder", "page", None).unwrap();
+    m.add_document(child, "Child", "page", Some(folder))
+        .unwrap();
+    m.add_document(kept, "Kept", "page", None).unwrap();
+    m.remove_document(folder).unwrap();
+
+    let history = m.history();
+    assert_eq!(history.held_before(folder), HeldBefore::Yes);
+    assert_eq!(
+        history.held_before(child),
+        HeldBefore::Yes,
+        "removed with its parent"
+    );
+    assert_eq!(history.held_before(DocumentId::new()), HeldBefore::No);
+    assert_eq!(
+        history.held_before(kept),
+        HeldBefore::No,
+        "held now, which is the caller's to ask first"
+    );
+
+    let doc = LoroDoc::from_snapshot(&m.export_snapshot().unwrap()).unwrap();
+    let trimmed = doc
+        .export(ExportMode::shallow_snapshot(&doc.oplog_frontiers()))
+        .unwrap();
+    let trimmed = Manifest::from_snapshot(&trimmed).unwrap();
+    assert_eq!(
+        trimmed.history().held_before(DocumentId::new()),
+        HeldBefore::Unknown
+    );
+    assert_ne!(trimmed.history().held_before(folder), HeldBefore::No);
+}

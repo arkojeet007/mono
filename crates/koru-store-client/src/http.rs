@@ -1653,6 +1653,7 @@ impl Client {
                         snapshot: Some(document.snapshot),
                     })
                     .collect(),
+                together: false,
             },
         )?;
         if answer.documents.len() != sent {
