@@ -70,7 +70,7 @@ mod account_live;
 mod availability;
 mod batch_import;
 mod trash_route;
-pub use batch_import::BatchImportMode;
+pub use batch_import::{BatchImportMode, ImportAnswer};
 pub use trash_route::TrashAnswer;
 mod directory_roots;
 mod document_release;

@@ -1013,8 +1013,16 @@ pub async fn import_documents(
     } else {
         koru_store_core::service::BatchImportMode::EachOnItsOwn
     };
-    let (outcomes, delta) = lock(&state)?.import_documents_with(workspace, taken, mode, now())?;
-    let mut outcomes = outcomes.into_iter();
+    let answer = lock(&state)?.import_documents_answered(workspace, taken, mode, now())?;
+    // To everyone in the manifest room, as a single create does; nothing when
+    // the list did not change. When the Store first wrote an earlier change
+    // that was never sent on, this carries it too, **whatever the answer**:
+    // every later room message starts after it.
+    if !answer.room.is_empty() {
+        state.broadcast_manifest(workspace, answer.room);
+        state.notify_replication();
+    }
+    let mut outcomes = answer.outcome?.into_iter();
     let documents = answers
         .into_iter()
         .map(|answer| {
@@ -1037,13 +1045,6 @@ pub async fn import_documents(
             })
         })
         .collect();
-    // After the commit, to everyone in the manifest room, as a single
-    // create does; nothing when the list did not change. When the Store first
-    // wrote an earlier change that was never sent on, this carries it too.
-    if !delta.is_empty() {
-        state.broadcast_manifest(workspace, delta);
-        state.notify_replication();
-    }
     Ok(Json(ImportedDocuments { documents }))
 }
 

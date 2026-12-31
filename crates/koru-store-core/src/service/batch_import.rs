@@ -86,6 +86,22 @@ enum Written {
     Filled(DocumentId, Timestamp),
 }
 
+/// What [`Store::import_documents_answered`] did once the list's earlier
+/// changes were written.
+#[derive(Debug)]
+pub struct ImportAnswer {
+    /// One answer per entry, in order, or the error that stopped the import
+    /// after that write.
+    pub outcome: Result<Vec<Result<DocumentId>>>,
+    /// The bytes for the list's room, from its durable version before the
+    /// first write: the earlier changes that write drained, and the import's
+    /// own change when it was made. **Sent whatever the outcome**, since a
+    /// window never told of a drained change would not learn it from any
+    /// later message, each of which starts after it. Empty when there is
+    /// nothing.
+    pub room: Vec<u8>,
+}
+
 fn exists(message: &str) -> Error {
     Error::new(Code::DocumentExists, message)
 }
@@ -130,6 +146,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// list's room. Those start at the list's last durable version from
     /// before the flush, so a window that was never told of a drained change
     /// learns it with this one. They are empty when the list did not change.
+    /// A failure after the flush drops them; a caller that sends to the room
+    /// uses [`Self::import_documents_answered`], which keeps them.
     pub fn import_documents_with(
         &mut self,
         workspace: WorkspaceId,
@@ -137,26 +155,56 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         mode: BatchImportMode,
         at: Timestamp,
     ) -> Result<(Vec<Result<DocumentId>>, Vec<u8>)> {
+        let answer = self.import_documents_answered(workspace, documents, mode, at)?;
+        answer.outcome.map(|outcomes| (outcomes, answer.room))
+    }
+
+    /// [`Self::import_documents_with`], keeping the room's bytes on every
+    /// answer once the list's earlier changes are written. An error here
+    /// means nothing was written.
+    pub fn import_documents_answered(
+        &mut self,
+        workspace: WorkspaceId,
+        documents: Vec<ImportDocument>,
+        mode: BatchImportMode,
+        at: Timestamp,
+    ) -> Result<ImportAnswer> {
         let together = mode == BatchImportMode::Together;
         self.ensure_open(workspace)?;
         // S0.
         let durable_before = self.durable_manifest_version(workspace);
         self.flush_workspace_manifest(workspace, at)
             .map_err(earlier_list_changes_failed)?;
-        self.ensure_open(workspace)?;
+        // From here on, every answer carries what the flush drained.
+        let stopped = |store: &Self, error: Error| ImportAnswer {
+            outcome: Err(error),
+            room: store.drained_since(workspace, durable_before.as_ref()),
+        };
+        if let Err(error) = self.ensure_open(workspace) {
+            return Ok(stopped(self, error));
+        }
 
         let parents: HashSet<DocumentId> = if together {
             documents.iter().filter_map(|entry| entry.parent).collect()
         } else {
             HashSet::new()
         };
-        let facts = self.import_facts(workspace, &documents, &parents, at)?;
-        self.ensure_open(workspace)?;
+        let facts = match self.import_facts(workspace, &documents, &parents, at) {
+            Ok(facts) => facts,
+            Err(error) => return Ok(stopped(self, error)),
+        };
+        if let Err(error) = self.ensure_open(workspace) {
+            return Ok(stopped(self, error));
+        }
 
         let count = documents.len();
         let open = self.open.get_mut(&workspace).expect("just opened");
         let manifest_id = open.manifest_id;
-        let manifest_before = open.manifest.export_snapshot()?;
+        let manifest_before = match open.manifest.export_snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(error) => return Ok(stopped(self, error)),
+        };
+        let open = self.open.get_mut(&workspace).expect("just opened");
         let before = open.manifest.version();
         let broadcast_base = durable_before.unwrap_or_else(|| before.clone());
         let history = open.manifest.history();
@@ -261,19 +309,23 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             }
         };
 
+        let answer = |outcome, open: &Open<B::Workspace>| ImportAnswer {
+            outcome,
+            room: drained(open),
+        };
         if let Some(error) = broken {
             put_back(open, &manifest_before, written);
-            return Err(error);
+            return Ok(answer(Err(error), open));
         }
         if let Some(cause) = refused_whole {
             put_back(open, &manifest_before, written);
             let answers = (0..count)
                 .map(|_| Err(Error::new(cause.code(), cause.message())))
                 .collect();
-            return Ok((answers, drained(open)));
+            return Ok(answer(Ok(answers), open));
         }
         if listed.is_empty() {
-            return Ok((outcomes, drained(open)));
+            return Ok(answer(Ok(outcomes), open));
         }
 
         // Debug builds only: a cut between the bodies and the list's commit,
@@ -286,7 +338,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             Ok(delta) => delta,
             Err(error) => {
                 put_back(open, &manifest_before, written);
-                return Err(error);
+                return Ok(answer(Err(error), open));
             }
         };
         if let Err(error) = commit_one(
@@ -299,8 +351,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             at,
             crate::ports::UpdateOrigin::Store,
         ) {
+            // Undone in memory; what the flush drained is durable and still
+            // goes to the room.
             put_back(open, &manifest_before, written);
-            return Err(error);
+            return Ok(answer(Err(error), open));
         }
 
         // The durable point. Nothing below may fail the call.
@@ -325,7 +379,27 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 );
             }
         }
-        Ok((outcomes, broadcast))
+        Ok(ImportAnswer {
+            outcome: Ok(outcomes),
+            room: broadcast,
+        })
+    }
+
+    /// The list's changes since `durable_before`: what a flush wrote that
+    /// open windows may not have been sent. Empty when the base is unknown,
+    /// nothing changed, or the workspace is not open.
+    pub(super) fn drained_since(
+        &self,
+        workspace: WorkspaceId,
+        durable_before: Option<&loro::VersionVector>,
+    ) -> Vec<u8> {
+        let (Some(base), Some(open)) = (durable_before, self.open.get(&workspace)) else {
+            return Vec::new();
+        };
+        if *base == open.manifest.version() {
+            return Vec::new();
+        }
+        open.manifest.export_updates_since(base).unwrap_or_default()
     }
 
     /// The list's version as last written, or `None` when the stored vector

@@ -439,4 +439,43 @@ async fn an_interrupted_save_retried_with_other_text_keeps_the_first() {
     assert_eq!(text_of(&bytes), "first");
 }
 
+/// The import's own commit fails after a good pre-flush (row S0). Nothing of
+/// the import is kept, and the earlier change that the flush wrote still
+/// reaches the window that joined before the refused batch: every later room
+/// message starts after it, so it would not otherwise learn it until it
+/// reopened.
+#[tokio::test]
+async fn a_failed_commit_after_a_good_pre_flush_still_sends_the_drained_change() {
+    let f = Fixture::in_a_temporary_directory();
+    let mut observer = f.list().await;
+    let mut room = f.join();
+    let earlier = f.refused_sync_batch().await;
+    // The first write to the list (the pre-flush) goes through; the second
+    // (the import's own commit) is refused.
+    f.on_workspace_db(&format!(
+        "CREATE TABLE fault_seen (n INTEGER NOT NULL);
+         INSERT INTO fault_seen VALUES (0);
+         CREATE TRIGGER count_list AFTER INSERT ON loro_updates WHEN NEW.document_id = '{m}'
+         BEGIN UPDATE fault_seen SET n = n + 1; END;
+         CREATE TRIGGER second_list BEFORE INSERT ON loro_updates
+           WHEN NEW.document_id = '{m}' AND (SELECT n FROM fault_seen) >= 1
+         BEGIN SELECT RAISE(ABORT, 'injected fault'); END;",
+        m = f.manifest.to_storage()
+    ));
+
+    let clip = DocumentId::new();
+    let response = f.import(vec![new_document(clip, None, "clip")], true).await;
+    assert_eq!(response.status().as_u16(), 503);
+    f.on_workspace_db("DROP TRIGGER second_list; DROP TRIGGER count_list; DROP TABLE fault_seen;");
+
+    let (bytes, seq) = f.snapshot(f.manifest).await;
+    assert!(seq.is_some(), "the live list is a written one");
+    let live = Manifest::from_snapshot(&bytes).unwrap();
+    assert!(live.contains(earlier) && !live.contains(clip));
+    assert!(!observer.contains(earlier));
+    assert_eq!(apply_room(&mut observer, &mut room), 1);
+    assert!(observer.contains(earlier) && !observer.contains(clip));
+    assert!(room.try_recv().is_err());
+}
+
 mod trash;
