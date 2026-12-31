@@ -2227,6 +2227,10 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Excluded("io: coding-agent CLI updates"),
             ),
             ("client", Module::Excluded("io: the client connection")),
+            (
+                "clip_record",
+                Module::Excluded("io: the workspace last in front, on the disk for web clips"),
+            ),
             ("cloud_host", Module::Excluded("io: the Cloud host")),
             (
                 "cloud_reconcile",
