@@ -389,7 +389,13 @@ fn open_browser_url(uri: &str) -> std::io::Result<()> {
     } else {
         "xdg-open"
     };
-    Command::new(opener).arg(uri).spawn().map(|_| ())
+    Command::new(opener)
+        .arg(uri)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
 }
 
 #[cfg(test)]
