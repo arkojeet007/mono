@@ -20,6 +20,7 @@ use crate::facts::{Placed, StoreFacts};
 use crate::served_store::{Served, store_document};
 
 mod actions;
+mod limits;
 
 const HERE: &str = "store-here";
 /// A peer id below any the Store draws, so the other device's entry wins

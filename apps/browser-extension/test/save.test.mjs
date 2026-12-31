@@ -356,3 +356,69 @@ describe('the first answer of each failure', () => {
     assert.equal(record.code, 'protocol');
   });
 });
+
+describe('limits (S5, TECHNICAL §6)', () => {
+  /** The helper's answer to a cut text: saved, the text named missing (contract §6). */
+  function cutTextHelper(m, port) {
+    if (m.type === 'hello') port.reply(READY);
+    if (m.type === 'begin') cutTextHelper.begin = m;
+    if (m.type === 'commit') {
+      port.reply({
+        type: 'saved',
+        clip_id: m.clip_id,
+        workspace: WORKSPACE,
+        pictures_kept: 0,
+        pictures_total: cutTextHelper.begin.picture_count,
+        missing: [
+          ...(cutTextHelper.begin.text_cut ? [{ reason: 'text' }] : []),
+          ...(cutTextHelper.begin.picture_count > 0
+            ? [{ reason: 'pictures', count: cutTextHelper.begin.picture_count }]
+            : []),
+        ],
+        replayed: false,
+      });
+    }
+  }
+
+  test('a page over 8 MiB is cut, sent within the limit, and reads as the design\'s state 4', async () => {
+    const reading = articleReading({ words: 60, pictures: 2 });
+    const block = `${'€'.repeat(1024 * 1024)}`;
+    reading.article.markdown = `![a](koru-clip:0)\n\n${block}\n\n${block}\n\n${block}\n\n![b](koru-clip:1)\n`;
+    const { helper, page, deps } = setup({ reading, script: cutTextHelper });
+    const record = await saveTab(deps, TAB);
+
+    const begin = helper.sent[1].message;
+    assert.equal(begin.text_cut, true);
+    assert.equal(begin.picture_count, 1, 'the picture in the cut part left the count');
+    const received = new Reassembly();
+    for (const s of helper.sent.slice(1, -1)) assert.ok(received.accept(s.message).ok);
+    assert.ok(new TextEncoder().encode(received.markdown).length <= LIMITS.maxMarkdownBytes);
+    assert.equal(received.markdown, `![a](koru-clip:0)\n\n${block}\n\n${block}\n`);
+    assert.deepEqual(received.pictures.map((p) => p.index), [0]);
+
+    assert.equal(record.outcome, 'saved_missing');
+    assert.equal(record.summary.text_cut, true);
+    const view = page.shown.at(-1);
+    assert.equal(view.title, 'Saved with parts missing');
+    assert.deepEqual(view.reasons, [
+      'The page was too long, and the end of its text could not be kept.',
+      '1 of 1 picture could not be kept.',
+    ]);
+    // State 4: the words are not the page's, so the line leaves them out.
+    assert.equal(view.detail, 'in Reading');
+  });
+
+  test('a stored record over the limits is never sent: too_large before begin leaves', async () => {
+    const { helper, store, deps } = setup();
+    const put = store.put.bind(store);
+    // A record written over the limit (an older build, say) is caught as it leaves.
+    store.put = async (record) => {
+      if (record.state === 'sending') record.markdown = 'x'.repeat(LIMITS.maxMarkdownBytes + 1);
+      return put(record);
+    };
+    const record = await saveTab(deps, TAB);
+    assert.equal(record.state, 'failed_kept');
+    assert.equal(record.code, 'too_large');
+    assert.ok(!helper.sent.some((s) => s.message.type === 'begin'));
+  });
+});

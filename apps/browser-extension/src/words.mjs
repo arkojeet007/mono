@@ -50,7 +50,10 @@ export function makeWords(getMessage, { locale = 'en', dir = 'ltr' } = {}) {
     const parts = [];
     const workspace = record.result?.workspace?.name ?? record.destination?.workspace_name;
     if (workspace) parts.push(t('detail_in_workspace', [workspace]));
-    if (record.summary?.kind === 'article' && Number.isInteger(record.words)) {
+    // A cut text's count is not the page's: the line leaves it out (the
+    // design's state 4, "in Personal · 6 pictures").
+    const textCut = record.summary?.text_cut === true || record.text_cut === true;
+    if (record.summary?.kind === 'article' && Number.isInteger(record.words) && !textCut) {
       parts.push(counted('detail_words', record.words, [numbers.format(record.words)]));
     }
     const kept = record.result?.pictures_kept;

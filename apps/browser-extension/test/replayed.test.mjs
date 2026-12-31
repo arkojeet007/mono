@@ -77,3 +77,16 @@ test('a first try\'s own counts still win when it is not replayed', () => {
   assert.equal(saved.outcome, 'saved');
   assert.equal(saved.summary.pictures_missing, 0);
 });
+
+test('a replayed save of a cut text reads as the design\'s state 4, from the first try\'s record', () => {
+  const record = lostAnswer();
+  record.summary = { kind: 'article', pictures_total: 0, pictures_missing: 0, text_cut: true };
+  record.text_cut = true;
+  const saved = toSaved(record, replayed);
+  assert.equal(saved.outcome, 'saved_missing');
+  const view = makeWords(englishGetMessage(), { locale: 'en', dir: 'ltr' }).forRecord(saved);
+  assert.equal(view.title, 'Saved with parts missing');
+  assert.deepEqual(view.reasons, ['The page was too long, and the end of its text could not be kept.']);
+  // The words counted are not the page's: the line says only where it went.
+  assert.equal(view.detail, 'in Reading');
+});

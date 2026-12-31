@@ -67,16 +67,86 @@ function prefixWithin(text, maxBytes) {
   return new TextDecoder().decode(bytes.subarray(0, end));
 }
 
+/** A line that opens or closes a fenced code block: its marker character and length. */
+const FENCE = /^[ \t>]*(`{3,}|~{3,})(.*)$/;
+
+/**
+ * Where the last block of `text` that ends within it ends: the index of the
+ * blank line after it, or -1 if no block ends. A blank line inside a fenced
+ * code block does not end a block, so a cut never leaves a fence open. A
+ * table has no blank line inside it, so it ends a block whole.
+ */
+function lastBlockEnd(text) {
+  let fence = null;
+  let last = -1;
+  let start = 0;
+  while (start < text.length) {
+    let end = text.indexOf('\n', start);
+    if (end === -1) end = text.length;
+    const line = text.slice(start, end);
+    const marker = FENCE.exec(line);
+    if (fence === null) {
+      if (marker) fence = { char: marker[1][0], length: marker[1].length };
+      else if (line.trim() === '' && start > 0 && end < text.length) last = start - 1;
+    } else if (
+      marker &&
+      marker[1][0] === fence.char &&
+      marker[1].length >= fence.length &&
+      marker[2].trim() === ''
+    ) {
+      fence = null;
+    }
+    start = end + 1;
+  }
+  return last;
+}
+
 /**
  * Markdown over its limit is cut at the last block that fits, or inside a block
  * at the last whole character if one block alone is over (D17, TECHNICAL §6).
+ * Never inside a character; never inside a block while a whole block fits.
  */
 export function cutMarkdown(markdown, maxBytes = LIMITS.maxMarkdownBytes) {
   if (utf8(markdown).length <= maxBytes) return { markdown, cut: false };
   const within = prefixWithin(markdown, maxBytes);
-  const lastBreak = within.lastIndexOf('\n\n');
-  const kept = lastBreak > 0 ? `${within.slice(0, lastBreak)}\n` : within;
+  const end = lastBlockEnd(within);
+  const kept = end > 0 ? `${within.slice(0, end)}\n` : within;
   return { markdown: kept, cut: true };
+}
+
+/**
+ * The background's count as it writes the capture (TECHNICAL §6, "Limits are
+ * counted as bytes arrive"): the same rules again, on what is about to be
+ * stored and sent. A capture already within them comes back unchanged, with
+ * the bytes counted; one that is not is cut as the capture would have been.
+ */
+export function limitStored(capture, maxBytes = LIMITS.maxMarkdownBytes) {
+  const bytes = utf8(capture.markdown).length;
+  if (bytes <= maxBytes) return { capture, markdownBytes: bytes };
+  const { markdown } = cutMarkdown(capture.markdown, maxBytes);
+  const kept = picturesIn(markdown);
+  const pictureList = capture.pictureList.filter((entry) => kept.has(entry.index));
+  const leftOut = capture.leftOut.filter((index) => kept.has(index));
+  const pictureCount = kept.size === 0 ? 0 : Math.max(...kept) + 1;
+  const listed = new Set(pictureList.map((entry) => entry.index));
+  const missing = [...kept].filter((index) => index < pictureCount && !listed.has(index)).length;
+  return {
+    capture: {
+      ...capture,
+      markdown,
+      pictureList,
+      leftOut,
+      pictureCount,
+      textCut: true,
+      summary: {
+        ...capture.summary,
+        pictures_total: pictureCount,
+        pictures_missing: missing,
+        text_cut: true,
+      },
+    },
+    markdownBytes: utf8(markdown).length,
+  };
 }
 
 /** The picture indexes the Markdown still refers to. */

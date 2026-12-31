@@ -16,9 +16,9 @@
 //   deps.locale    the browser's language, for counting words
 //   deps.log(event, fields)  ids, codes, counts and times only
 
-import { processCapture } from './capture.mjs';
+import { limitStored, processCapture } from './capture.mjs';
 import { chunkPart } from './chunks.mjs';
-import { fitsInMessage, utf8 } from './framing.mjs';
+import { fitsInMessage, LIMITS, utf8 } from './framing.mjs';
 import { buildBegin, buildCommit, buildHello, validateFromHelper } from './messages.mjs';
 import {
   markShown,
@@ -271,7 +271,9 @@ export async function saveTab(deps, tab) {
       await tell();
       return record;
     }
-    const capture = processCapture(reading.raw, { locale: deps.locale });
+    // Counted again as it is written (TECHNICAL §6): the same rules as the
+    // capture, so what is stored, and later sent, is never over them.
+    const { capture } = limitStored(processCapture(reading.raw, { locale: deps.locale }));
     record = toCaptured(record, capture);
     try {
       await store.put(record);
@@ -327,9 +329,19 @@ export async function saveTab(deps, tab) {
       return record;
     };
     if (!fitsInMessage(begin)) return await failBeforeCommit('too_large');
+    // Counted once more as it leaves: a record over the limits (one written
+    // by an older build, say) is never sent for the helper to refuse.
+    const markdownBytes = utf8(record.markdown);
+    const listBytes = utf8(JSON.stringify(record.picture_list));
+    if (
+      markdownBytes.length > LIMITS.maxMarkdownBytes ||
+      listBytes.length > LIMITS.maxPictureListBytes
+    ) {
+      return await failBeforeCommit('too_large');
+    }
     const parts = [
-      ...chunkPart(clipId, 'markdown', utf8(record.markdown)),
-      ...chunkPart(clipId, 'picture_list', utf8(JSON.stringify(record.picture_list))),
+      ...chunkPart(clipId, 'markdown', markdownBytes),
+      ...chunkPart(clipId, 'picture_list', listBytes),
     ];
     let sent = attempt.send(begin);
     for (const chunk of parts) sent = sent && attempt.send(chunk);
