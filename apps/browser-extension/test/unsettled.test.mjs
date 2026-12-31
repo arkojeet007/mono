@@ -875,7 +875,7 @@ describe('D38: cancelled while unconfirmed, the browser restarts, the page arriv
     const row = three.deps.words.row(r);
     assert.equal(row.line, 'Web clips in Reading · Saved with parts missing');
     assert.deepEqual(row.reasons, [
-      '1 of 3 pictures could not be kept.',
+      '3 of 3 pictures could not be kept.',
       'The page was too long, and the end of its text could not be kept.',
     ]);
     assert.deepEqual(

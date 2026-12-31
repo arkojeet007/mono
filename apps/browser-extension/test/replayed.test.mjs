@@ -2,7 +2,9 @@
 
 // D30: a retry whose answer is an earlier try's result (`saved` with
 // `replayed`, no counts) is worded from the record's own summary, so the
-// person sees what the first try kept.
+// person sees what the first try kept. In slice 1 that is no picture at all
+// (D29): the helper counts every picture the article had as missing, and so
+// does the replay (corrected in Increment 10, found by hand in S7 and S8).
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -38,27 +40,46 @@ const replayed = {
 test('a replayed save reads Saved with parts missing, with the first try\'s numbers', () => {
   const saved = toSaved(lostAnswer(), replayed);
   assert.equal(saved.outcome, 'saved_missing');
+  // The first try kept none of the 10 (D29), and its answer would have said so.
   assert.deepEqual(saved.result, {
     workspace: WORKSPACE,
-    pictures_kept: 9,
+    pictures_kept: 0,
     pictures_total: 10,
-    missing: [{ reason: 'pictures', count: 1 }],
+    missing: [{ reason: 'pictures', count: 10 }],
     replayed: true,
   });
   assert.deepEqual(saved.summary, lostAnswer().summary, 'the summary is the first try\'s, unchanged');
 
   const view = makeWords(englishGetMessage(), { locale: 'en', dir: 'ltr' }).forRecord(saved);
   assert.equal(view.title, 'Saved with parts missing');
-  assert.deepEqual(view.reasons, ['1 of 10 pictures could not be kept.']);
-  assert.match(view.detail, /9 pictures/);
+  assert.deepEqual(view.reasons, ['10 of 10 pictures could not be kept.']);
+  assert.doesNotMatch(view.detail, /pictures/);
 });
 
-test('a replayed save with nothing missing reads Saved', () => {
+test('a replayed save says what the helper\'s own answer to the first try said (D29, D30)', () => {
+  // The helper's `saved` for a fresh slice-1 save of the same page.
+  const fresh = toSaved(lostAnswer(), {
+    ...replayed,
+    replayed: false,
+    pictures_kept: 0,
+    pictures_total: 10,
+    missing: [{ reason: 'pictures', count: 10 }],
+  });
+  const again = toSaved(lostAnswer(), replayed);
+  const words = makeWords(englishGetMessage(), { locale: 'en', dir: 'ltr' });
+  assert.deepEqual(words.forRecord(again).reasons, words.forRecord(fresh).reasons);
+  assert.equal(again.outcome, fresh.outcome);
+});
+
+test('a replayed save with nothing missing reads Saved: no pictures, nothing cut', () => {
   const record = lostAnswer();
-  record.summary = { kind: 'article', pictures_total: 3, pictures_missing: 0, text_cut: false };
+  record.summary = { kind: 'article', pictures_total: 0, pictures_missing: 0, text_cut: false };
   const saved = toSaved(record, replayed);
   assert.equal(saved.outcome, 'saved');
-  assert.equal(saved.result.pictures_kept, 3);
+  assert.equal(saved.result.pictures_kept, 0);
+  // With pictures, slice 1 kept none of them: never plain Saved.
+  record.summary = { kind: 'article', pictures_total: 3, pictures_missing: 0, text_cut: false };
+  assert.equal(toSaved(record, replayed).outcome, 'saved_missing');
 });
 
 test('a replayed save keeps the reasons the record knows: cut text, still loading', () => {

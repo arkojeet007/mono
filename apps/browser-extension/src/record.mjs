@@ -116,13 +116,16 @@ export function savedOutcome(record, saved) {
 
 /**
  * What a replayed save kept, from the record's own summary (D30). The helper
- * answers an earlier try's result with no counts; in slice 1 no pictures are
- * kept, so what the browser captured is exactly what that try stored.
+ * answers an earlier try's result with no counts. **Slice 1 keeps no
+ * picture** (D29): every picture the article had is missing from the clip,
+ * whether the page could give it or not, exactly as the helper counts it
+ * (koru-clip-core `page.rs`), so the person reads the same numbers the first
+ * try would have given.
  */
 function replayedFacts(record) {
   const summary = record.summary ?? {};
   const total = Number.isInteger(summary.pictures_total) ? summary.pictures_total : undefined;
-  const lost = Number.isInteger(summary.pictures_missing) ? summary.pictures_missing : 0;
+  const lost = total ?? 0;
   const missing = [];
   if (lost > 0) missing.push({ reason: 'pictures', count: lost });
   if (summary.text_cut === true) missing.push({ reason: 'text' });
