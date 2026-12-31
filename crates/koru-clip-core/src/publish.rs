@@ -93,6 +93,9 @@ pub enum Outcome {
     Replayed { workspace: WorkspaceId },
     /// `error` with this code and cause.
     Failed { code: Code, cause: Option<Cause> },
+    /// Nothing was sent: the caller held the publication back at the last
+    /// moment it could ([`publish_unless`]). What to answer is the caller's.
+    Held,
 }
 
 impl Outcome {
@@ -185,6 +188,31 @@ pub fn publish<F: Facts + ?Sized>(
     capture: &Capture,
     web_clips_title: &str,
 ) -> Outcome {
+    publish_unless(
+        store,
+        facts,
+        lists,
+        workspace,
+        capture,
+        web_clips_title,
+        || false,
+    )
+}
+
+/// [`publish`], asking `held` once, **immediately before the one send**
+/// (step 10): `true` sends nothing and answers [`Outcome::Held`]. This is
+/// where a `cancel`, or a port lost, is honoured (TECHNICAL §10, "Cancel is
+/// honoured until step 10 is sent, and not after"). After it, the Store's
+/// answer is the answer, whatever the browser says meanwhile (D16).
+pub fn publish_unless<F: Facts + ?Sized>(
+    store: &impl Store,
+    facts: &F,
+    lists: &Lookup<'_, F>,
+    workspace: WorkspaceId,
+    capture: &Capture,
+    web_clips_title: &str,
+    held: impl FnOnce() -> bool,
+) -> Outcome {
     match store.imports_together() {
         Ok(true) => {}
         // A Store that would ignore `together` cannot be asked for both or
@@ -226,6 +254,9 @@ pub fn publish<F: Facts + ?Sized>(
         }
     };
     let sent = entries.len();
+    if held() {
+        return Outcome::Held;
+    }
     match store.import_together(workspace, entries, Instant::now() + STORE_CALL) {
         Ok(answers) if answers.len() == sent => match answers.last() {
             Some(Answer::Stored) => Outcome::Saved {

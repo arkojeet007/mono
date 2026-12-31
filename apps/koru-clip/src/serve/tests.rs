@@ -1,6 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+mod port;
+use port::Port;
+
+/// The port for `rest`: kept open after the bytes, as the browser keeps it,
+/// when the helper will read on after `commit`; otherwise it ends with them.
+/// Drop the [`port::Browser`] end once the helper has answered.
+fn port_for(rest: &[serde_json::Value]) -> (Port, Option<port::Browser>) {
+    let bytes = framed(rest);
+    if rest.iter().any(|message| message["type"] == "commit") {
+        let (port, browser) = Port::open(bytes);
+        (port, Some(browser))
+    } else {
+        (Port::closed(bytes), None)
+    }
+}
+
 mod saves;
 
 fn framed(messages: &[serde_json::Value]) -> Vec<u8> {
@@ -60,7 +76,7 @@ fn run_starting(
                 start,
             )
         },
-        &mut input.as_slice(),
+        Port::closed(input),
         &mut written,
     );
     (end, answers(&written))
@@ -245,7 +261,7 @@ mod conversations {
             let Ok(FromExtension::Hello(hello)) = contract::decode_from_extension(&body) else {
                 panic!("not a hello");
             };
-            let input = framed(rest);
+            let (port, browser) = port_for(rest);
             let mut written = Vec::new();
             converse(
                 &self.contact(),
@@ -253,9 +269,10 @@ mod conversations {
                 &self.koru,
                 &facts,
                 &hello,
-                &mut input.as_slice(),
+                port,
                 &mut written,
             );
+            drop(browser);
             answers(&written)
         }
 
@@ -667,7 +684,7 @@ mod cost {
             &koru,
             &facts,
             &hello,
-            &mut &[][..],
+            Port::closed(Vec::new()),
             &mut written,
         );
         let took = started.elapsed();

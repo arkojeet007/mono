@@ -161,7 +161,7 @@ fn no_root_starts_nothing() {
                 },
             )
         },
-        &mut input.as_slice(),
+        Port::closed(input),
         &mut written,
     );
     assert_eq!(end, End::Answered(Code::KoruUnavailable));

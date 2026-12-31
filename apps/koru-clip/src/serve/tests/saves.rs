@@ -20,6 +20,7 @@ use crate::facts::{Placed, StoreFacts};
 use crate::served_store::{Served, store_document};
 
 mod actions;
+mod cancel;
 mod limits;
 
 const HERE: &str = "store-here";
@@ -67,7 +68,7 @@ fn talk(served: &Served, hello: serde_json::Value, rest: &[serde_json::Value]) -
     let Ok(FromExtension::Hello(hello)) = contract::decode_from_extension(&body) else {
         panic!("not a hello");
     };
-    let input = framed(rest);
+    let (port, browser) = port_for(rest);
     let mut written = Vec::new();
     converse(
         &contact(served),
@@ -75,9 +76,10 @@ fn talk(served: &Served, hello: serde_json::Value, rest: &[serde_json::Value]) -
         &served.store_port(),
         &facts,
         &hello,
-        &mut input.as_slice(),
+        port,
         &mut written,
     );
+    drop(browser);
     answers(&written)
 }
 
@@ -401,32 +403,6 @@ fn two_first_saves_racing_share_one_web_clips_each_sent_once() {
     let mut both = vec![DocumentId::from_uuid(a), DocumentId::from_uuid(b)];
     both.sort_by_key(|id| id.as_uuid());
     assert_eq!(under, both, "both clips under it");
-}
-
-/// **Between the two pages**, a cancel: in a workspace that never had a
-/// clip, a cancel at the last moment it is honoured (the whole page sent,
-/// the commit not yet) sends nothing and leaves the list with no Web clips.
-/// The refusal half is the divergence case below.
-#[test]
-fn a_cancel_at_the_last_moment_leaves_no_web_clips() {
-    let served = Served::in_memory(1);
-    let d = served.workspaces[0];
-    let clip = uuid::Uuid::new_v4();
-    let hello = serde_json::json!({
-        "type": "hello", "protocol": 1, "extension_version": "0.1.0",
-        "browser": "chrome", "clip_id": clip, "recheck": []
-    });
-    let mut rest = page(clip, d);
-    rest[2] = serde_json::json!({ "type": "cancel", "clip_id": clip });
-    let answered = talk(&served, hello, &rest);
-    assert!(
-        matches!(answered.last(), Some(FromHelper::Cancelled(_))),
-        "{answered:?}"
-    );
-    assert_eq!(served.imports(), 0, "nothing sent");
-    let list = served.list(d);
-    assert!(!holds(&list, web_clips(d, 0)));
-    assert!(!holds(&list, DocumentId::from_uuid(clip)));
 }
 
 /// A page stored here at the top level, as the other device's clip's body

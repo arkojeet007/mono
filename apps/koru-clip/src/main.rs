@@ -24,6 +24,7 @@ mod serve;
 #[cfg(test)]
 mod served_store;
 mod store;
+mod watch;
 
 use std::process::ExitCode;
 
@@ -95,9 +96,11 @@ fn main() -> ExitCode {
         };
         koru_log::init_file(&root.store(), "koru-clip.log", filter)
     });
-    let mut stdin = std::io::stdin().lock();
+    // Unlocked, because after `commit` it is read on a thread of its own
+    // (`watch`); each read takes the lock for itself.
+    let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
-    match serve::serve(root.as_ref(), &mut stdin, &mut stdout) {
+    match serve::serve(root.as_ref(), stdin, &mut stdout) {
         serve::End::Done => ExitCode::SUCCESS,
         serve::End::Answered(code) => {
             tracing::warn!(

@@ -15,10 +15,15 @@
 //!   way and answered once from the action column ([`clip::act`]).
 //!
 //! **A Koru that is not running is started** for the root this helper
-//! serves, within the same 15 seconds (R11, D41). What a later increment adds
-//! is marked where it goes: Cancel after the send (9). Nothing this helper cannot
-//! prove is ever answered **Saved**.
+//! serves, within the same 15 seconds (R11, D41).
+//!
+//! **Cancel** (PLAN Increment 9): honoured while the page comes in, and after
+//! `commit` up to the moment the publication is sent ([`crate::watch`]).
+//! After that moment the Store's answer is the answer (D16): nobody is told
+//! *cancelled* about a clip that is in Koru. Nothing this helper cannot prove
+//! is ever answered **Saved**.
 
+use std::cell::Cell;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
@@ -37,6 +42,7 @@ use koru_core::ids::{DocumentId, WorkspaceId};
 use crate::agent;
 use crate::facts::{Placed, StoreFacts};
 use crate::root::Root;
+use crate::watch::{Heard, Watch};
 
 /// How long the helper waits for Koru to answer at all (R11: `koru-mcp`'s
 /// `MAX_INIT_WAIT`), shared by the Agent, its answer and the gateway.
@@ -91,7 +97,13 @@ fn next(reader: &mut impl Read) -> Result<Option<FromExtension>, Code> {
 
 /// Serve one port. `root` is `None` when the root is missing or invalid:
 /// the browser is answered `koru_unavailable` and nothing else is tried.
-pub fn serve(root: Option<&Root>, reader: &mut impl Read, writer: &mut impl Write) -> End {
+///
+/// The port is owned: after `commit` it is read on a thread of its own.
+pub fn serve(
+    root: Option<&Root>,
+    reader: impl Read + Send + 'static,
+    writer: &mut impl Write,
+) -> End {
     serve_reaching(
         root,
         |root, deadline| {
@@ -111,10 +123,10 @@ pub fn serve_reaching(
         Option<&std::path::Path>,
         Instant,
     ) -> koru_store_core::errors::Result<koru_api_client::Client>,
-    reader: &mut impl Read,
+    mut reader: impl Read + Send + 'static,
     writer: &mut impl Write,
 ) -> End {
-    let hello = match next(reader) {
+    let hello = match next(&mut reader) {
         Ok(Some(FromExtension::Hello(hello))) => hello,
         Ok(Some(_)) | Err(_) => return fail(writer, None, Code::Protocol),
         Ok(None) => return End::Done,
@@ -286,7 +298,7 @@ pub fn converse<F: Facts + ?Sized>(
     koru: &impl Act,
     facts: &F,
     hello: &Hello,
-    reader: &mut impl Read,
+    mut reader: impl Read + Send + 'static,
     writer: &mut impl Write,
 ) -> End {
     let clip_id = Some(hello.clip_id);
@@ -388,17 +400,11 @@ pub fn converse<F: Facts + ?Sized>(
     }
     tracing::debug!(clip = %hello.clip_id, "ready");
 
-    let capture = match receive(reader, hello, &destination) {
+    let capture = match receive(&mut reader, hello, &destination) {
         Ok(Some(capture)) => capture,
         Ok(None) => return End::Done,
         Err(Received::Cancelled) => {
-            let _ = send(
-                writer,
-                &FromHelper::Cancelled(contract::Cancelled {
-                    clip_id: hello.clip_id,
-                    is_final: None,
-                }),
-            );
+            let _ = send(writer, &cancelled(hello.clip_id));
             return End::Done;
         }
         Err(Received::Refused(code)) => return fail(writer, clip_id, code),
@@ -414,7 +420,14 @@ pub fn converse<F: Facts + ?Sized>(
         koru_i18n::Lang::for_system(koru_system_locale::system_locale().as_deref()),
         koru_i18n::Key::WebClipsPageName,
     );
-    match publish::publish(store, facts, &lists, workspace, &capture, title) {
+    // From here the port is the watch's, up to the one send.
+    let watch = Watch::start(reader, hello.clip_id);
+    let heard = Cell::new(Heard::Nothing);
+    let outcome = publish::publish_unless(store, facts, &lists, workspace, &capture, title, || {
+        heard.set(watch.heard());
+        heard.get() != Heard::Nothing
+    });
+    match outcome {
         Outcome::Saved {
             pictures_total,
             pictures_missing,
@@ -440,7 +453,28 @@ pub fn converse<F: Facts + ?Sized>(
             End::Done
         }
         Outcome::Failed { code, cause } => fail_with(writer, clip_id, code, cause),
+        // Held back at the last moment: nothing was sent.
+        Outcome::Held => match heard.get() {
+            Heard::Cancel => {
+                let _ = send(writer, &cancelled(hello.clip_id));
+                tracing::debug!(clip = %hello.clip_id, "cancelled before the send");
+                End::Done
+            }
+            Heard::Lost => {
+                tracing::debug!(clip = %hello.clip_id, "port lost before the send");
+                End::Done
+            }
+            Heard::Protocol | Heard::Nothing => fail(writer, clip_id, Code::Protocol),
+        },
     }
+}
+
+/// `cancelled`, for this helper only: slice 1 never answers `final` (D22).
+fn cancelled(clip_id: uuid::Uuid) -> FromHelper {
+    FromHelper::Cancelled(contract::Cancelled {
+        clip_id,
+        is_final: None,
+    })
 }
 
 /// A `hello` for Open in Koru or Undo (D39): the lookup's action column,
