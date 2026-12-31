@@ -50,3 +50,14 @@ crate vello_shaders 0.8.0 c455e04d570129212ecc4c0fdaa051ad66e5be15781a75b38c519d
 file third-party/parley-reference/main.rs 3e4177437bfee39d2efd162d1032666dbaceb2edbc4a7f6793a8352f27797ee8 https://raw.githubusercontent.com/linebender/parley/eea3503dd6cf17130cbb07348e0ff2c918300e94/examples/vello_editor/src/main.rs
 file third-party/parley-reference/text.rs 28f5e1f1bdeee4bf44e47d9ec4bf0b97bcfb41d4e90675eb5dea90b4e8d04d33 https://raw.githubusercontent.com/linebender/parley/eea3503dd6cf17130cbb07348e0ff2c918300e94/examples/vello_editor/src/text.rs
 file third-party/parley-reference/access_ids.rs 0a73c7cd753dd2b66e9238185b88378e85ec7e7ad73989bbc7217be5f81f4ccf https://raw.githubusercontent.com/linebender/parley/eea3503dd6cf17130cbb07348e0ff2c918300e94/examples/vello_editor/src/access_ids.rs
+
+# The browser extension's page script (apps/browser-extension/page/capture.js)
+# injects these three as they are; docs/decisions/ADR-000-clipperlibraries.md.
+# Readability 0.6.0 (Apache-2.0), committed upstream: the 0.6.0 tag's commit.
+# Turndown 7.2.5 and turndown-plugin-gfm 1.0.2 (both MIT) publish their browser
+# builds (dist/, a classic script defining one global) only to npm, so each is
+# that exact published file through jsDelivr's npm mirror; each sha256 equals
+# the same file inside the registry's tarball for that version.
+file apps/browser-extension/lib/Readability.js 34dcab3d0832d0019f02990eed6b6124e029e8c32b9f0c6f2550544ff8dff174 https://raw.githubusercontent.com/mozilla/readability/04fd32f72b448c12b02ba6c40928b67e510bac49/Readability.js
+file apps/browser-extension/lib/turndown.js f46330e27d6009ecc3b001237e735cf58293772d2a465436a61de6f536b59a81 https://cdn.jsdelivr.net/npm/turndown@7.2.5/dist/turndown.js
+file apps/browser-extension/lib/turndown-plugin-gfm.js cf744cc1b7580f06d64ce236a4ff2630a53d389eccf2133a09d71ca443511912 https://cdn.jsdelivr.net/npm/turndown-plugin-gfm@1.0.2/dist/turndown-plugin-gfm.js

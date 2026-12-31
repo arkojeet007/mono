@@ -9,6 +9,9 @@ exclude = [
     "apps/android",
     "apps/ios",
     "apps/macos",
+    # The browser extension is plain JavaScript loaded as it is, tested with
+    # Node's own test runner (web clipper TECHNICAL D4).
+    "apps/browser-extension",
     # Patched third-party crates, fetched by scripts/setup/fetch-third-party.*
     # (third-party/README.md). Path dependencies, never members.
     "third-party/crates",

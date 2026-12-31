@@ -21,6 +21,9 @@ crates/koru-blocks/assets/TypeScript.sublime-syntax
 apps/android/gradlew
 apps/android/gradlew.bat
 apps/android/gradle/wrapper/gradle-wrapper.jar
+apps/browser-extension/lib/Readability.js
+apps/browser-extension/lib/turndown.js
+apps/browser-extension/lib/turndown-plugin-gfm.js
 
 # Machine-readable output of koru-voice-bench, one file per run. Scratch: the
 # report the run prints is what gets read.

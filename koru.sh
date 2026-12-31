@@ -369,6 +369,7 @@ usage: ./koru.sh <command> [cargo args...]
   backup     copy your workspace somewhere safe, right now
   build      compile without running
   test       run the test suite
+  test-extension  run the browser extension's tests (Node's own test runner)
   fmt        format the source
   check      type-check only
   fonts      download the bundled fonts into assets/fonts/
@@ -1135,6 +1136,14 @@ case "$sub" in
     fi
     ;;
   run-all)  run_all_verb "$@" ;;
+  # The browser extension is plain JavaScript with no build step and no
+  # package manager (web clipper TECHNICAL D4): Node's built-in runner, with
+  # the Node already on PATH. A directory argument is not a test file to
+  # `node --test`, so the files are named by pattern, which Node expands.
+  test-extension)
+    command -v node >/dev/null 2>&1 || { echo "koru: test-extension needs node on PATH" >&2; exit 1; }
+    exec node --test 'apps/browser-extension/test/*.test.mjs'
+    ;;
   root|root-open|root-stop) root_verbs "$sub" ;;
   stop-all) stop_all_verb "$@" ;;
   # The UI Lab: this binary as `koru --ui`, in its own process. Not a kind of

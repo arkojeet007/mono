@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_extension_name__",
+  "description": "__MSG_extension_description__",
+  "version": "0.1.0",
+  "default_locale": "en",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzb5j7W346oXK2ImBVYJ+SLD2Z/FL5Ey4UxhPs+7VnnNz+UzqyOxC671OWtIsxZozVJIl6xfw0P8UWMo4GkeD3wYL3p1wajl7af+np1trJldUTlI1Lzsws4dRbPuqB+xsHemH69/cujm81ihRv2Ax1jc42ahEU277ZHHueMxDLP3gVE3Y8QGclnGPHhqdtyovc4aRunOI2pIWVHQoXRZ8V1+ce+tkjbrUeusEhulBioCXl1O7Bpxzj+99byXYyJohQZnj5LZ/FCJtQMSiY3/6SoCMnECg5bcJZF7Jqz7DlFzB/pzhbGmRSRzIhPo/NWaXtpRDoY2JCqbcYSar9QDkkwIDAQAB",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "nativeMessaging",
+    "storage",
+    "unlimitedStorage",
+    "contextMenus",
+    "alarms"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "__MSG_action_title__"
+  },
+  "commands": {
+    "save-page": {
+      "description": "__MSG_command_save__"
+    }
+  }
+}

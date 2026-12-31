@@ -19,6 +19,7 @@ rem   koru.bat build-root-signed  build/register a signed rooted Windows test
 rem   koru.bat run-root-signed    run the latest signed rooted Windows test
 rem   koru.bat stop     stop every Koru process on this machine
 rem   koru.bat test     run the test suite
+rem   koru.bat test-extension  run the browser extension's tests with Node
 rem   koru.bat envs     list every KORU_* environment variable and its purpose
 rem   koru.bat setup-envs walk the runtime switches; choices persist in this cmd session
 rem   koru.bat setup    set up sccache, jobs, fonts and third-party code
@@ -199,6 +200,7 @@ if /i "%SUB%"=="voice-test" goto do_voice_test
 if /i "%SUB%"=="backup"  goto do_backup
 if /i "%SUB%"=="build"   goto do_build
 if /i "%SUB%"=="test"    goto do_test
+if /i "%SUB%"=="test-extension" goto do_test_extension
 if /i "%SUB%"=="fmt"     goto do_fmt
 if /i "%SUB%"=="check"   goto do_check
 if /i "%SUB%"=="fonts"   goto do_fonts
@@ -702,6 +704,14 @@ REM started. Worktree-scoped, so another checkout's stack is untouched.
 REM
 REM The message afterwards is for what this *cannot* reach — an installed Koru,
 REM or a build from another worktree, holding something of ours.
+REM The browser extension is plain JavaScript with no build step and no package
+REM manager (web clipper TECHNICAL D4): Node's built-in runner, with the Node
+REM already on PATH. Node expands the pattern itself.
+:do_test_extension
+where node >nul 2>&1 || (echo koru: test-extension needs node on PATH& exit /b 1)
+node --test "apps/browser-extension/test/*.test.mjs"
+exit /b %ERRORLEVEL%
+
 :do_test
 call :ensure_voice_runtime || exit /b 1
 call :stop_all_exact >nul 2>&1
@@ -920,6 +930,7 @@ echo   voice-test  launch an isolated worktree stack with both local speech mode
 echo   backup     copy your workspace somewhere safe, right now
 echo   build      compile without running
 echo   test       run the test suite
+echo   test-extension  run the browser extension's tests (Node's own test runner)
 echo   fmt        format the source
 echo   check      type-check only
 echo   fonts      download the bundled fonts into assets\fonts\

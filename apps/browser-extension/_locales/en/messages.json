@@ -1,0 +1,133 @@
+{
+  "extension_name": {
+    "message": "Koru Web Clipper",
+    "description": "The extension's name in the browser and the stores. EXPERIENCE.final.md, The words."
+  },
+  "extension_description": {
+    "message": "Click the Koru button on any page to keep it",
+    "description": "The extension's description. EXPERIENCE.final.md, What they see before there is anything."
+  },
+  "action_title": {
+    "message": "Save to Koru",
+    "description": "The Koru button's title when it wears no mark. Button.dc.html."
+  },
+  "command_save": {
+    "message": "Save to Koru",
+    "description": "The keyboard shortcut's name in the browser's shortcut settings. The verb, EXPERIENCE.final.md, The words."
+  },
+  "confirmation_saving": {
+    "message": "Saving…",
+    "description": "The confirmation while a page is being saved."
+  },
+  "confirmation_saved": {
+    "message": "Saved to Web clips",
+    "description": "The confirmation when everything Koru found was kept."
+  },
+  "confirmation_saved_missing": {
+    "message": "Saved with parts missing",
+    "description": "The confirmation when Koru knows something was left out. A reason line follows."
+  },
+  "confirmation_saved_link": {
+    "message": "Saved the link only",
+    "description": "The confirmation for a page with no article."
+  },
+  "confirmation_no_article": {
+    "message": "Koru found no article on this page.",
+    "description": "The line under Saved the link only."
+  },
+  "detail_in_workspace": {
+    "message": "in $WORKSPACE$",
+    "description": "Where the clip went, the first part of the line under Saved, as in: in Personal · 2,400 words · 6 pictures.",
+    "placeholders": {
+      "workspace": { "content": "$1", "example": "Personal" }
+    }
+  },
+  "detail_separator": {
+    "message": " · ",
+    "description": "Between the parts of the line under Saved: in Personal · 2,400 words · 6 pictures."
+  },
+  "detail_words_one": {
+    "message": "$COUNT$ word",
+    "description": "How many words were kept, when the number takes the singular.",
+    "placeholders": {
+      "count": { "content": "$1", "example": "1" }
+    }
+  },
+  "detail_words_other": {
+    "message": "$COUNT$ words",
+    "description": "How many words were kept.",
+    "placeholders": {
+      "count": { "content": "$1", "example": "2,400" }
+    }
+  },
+  "detail_pictures_one": {
+    "message": "$COUNT$ picture",
+    "description": "How many pictures were kept, when the number takes the singular.",
+    "placeholders": {
+      "count": { "content": "$1", "example": "1" }
+    }
+  },
+  "detail_pictures_other": {
+    "message": "$COUNT$ pictures",
+    "description": "How many pictures were kept.",
+    "placeholders": {
+      "count": { "content": "$1", "example": "6" }
+    }
+  },
+  "missing_pictures_one": {
+    "message": "$MISSING$ of $TOTAL$ picture could not be kept.",
+    "description": "The reason line under Saved with parts missing, when the total takes the singular.",
+    "placeholders": {
+      "missing": { "content": "$1", "example": "1" },
+      "total": { "content": "$2", "example": "1" }
+    }
+  },
+  "missing_pictures_other": {
+    "message": "$MISSING$ of $TOTAL$ pictures could not be kept.",
+    "description": "The reason line under Saved with parts missing.",
+    "placeholders": {
+      "missing": { "content": "$1", "example": "2" },
+      "total": { "content": "$2", "example": "8" }
+    }
+  },
+  "missing_text": {
+    "message": "The page was too long, and the end of its text could not be kept.",
+    "description": "The reason line under Saved with parts missing when the text was cut at its limit (D26)."
+  },
+  "missing_still_loading": {
+    "message": "The page was still loading.",
+    "description": "The reason line under Saved with parts missing."
+  },
+  "missing_closed_early": {
+    "message": "The page was closed before everything arrived.",
+    "description": "The reason line under Saved with parts missing."
+  },
+  "not_saved": {
+    "message": "Not saved",
+    "description": "The confirmation when Koru answered and did not save the page."
+  },
+  "not_saved_disk_full": {
+    "message": "This computer's disk is full. The page is kept in this browser.",
+    "description": "The line under Not saved when the disk is full."
+  },
+  "not_set_up": {
+    "message": "Koru is not set up yet",
+    "description": "The confirmation when Koru has no Profile yet."
+  },
+  "not_set_up_detail": {
+    "message": "This page is kept on this computer. Open Koru to finish setting it up.",
+    "description": "The line under Koru is not set up yet."
+  },
+  "not_on_computer": {
+    "message": "Koru is not on this computer",
+    "description": "The confirmation when the browser cannot find Koru's helper."
+  },
+  "not_on_computer_detail": {
+    "message": "This page was not saved.",
+    "description": "The line under Koru is not on this computer."
+  },
+  "unconfirmed": {
+    "message": "Koru has not confirmed this save.",
+    "description": "The confirmation when the page was handed to Koru and no answer came (D18)."
+  }
+}
