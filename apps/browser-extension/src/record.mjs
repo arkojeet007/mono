@@ -105,11 +105,39 @@ export function savedOutcome(record, saved) {
   return (saved.missing ?? []).length > 0 ? 'saved_missing' : 'saved';
 }
 
+/**
+ * What a replayed save kept, from the record's own summary (D30). The helper
+ * answers an earlier try's result with no counts; in slice 1 no pictures are
+ * kept, so what the browser captured is exactly what that try stored.
+ */
+function replayedFacts(record) {
+  const summary = record.summary ?? {};
+  const total = Number.isInteger(summary.pictures_total) ? summary.pictures_total : undefined;
+  const lost = Number.isInteger(summary.pictures_missing) ? summary.pictures_missing : 0;
+  const missing = [];
+  if (lost > 0) missing.push({ reason: 'pictures', count: lost });
+  if (summary.text_cut === true) missing.push({ reason: 'text' });
+  if (record.still_loading === true) missing.push({ reason: 'still_loading' });
+  return {
+    pictures_total: total,
+    pictures_kept: total === undefined ? undefined : total - lost,
+    missing,
+  };
+}
+
 /** Koru has the clip. The page is dropped; the summary and the result stay. */
 export function toSaved(record, saved) {
   from(record, ['reading', 'captured', 'sending', 'unconfirmed'], 'be saved');
+  const replayed = saved.replayed === true;
+  const facts = replayed
+    ? replayedFacts(record)
+    : {
+        pictures_total: saved.pictures_total,
+        pictures_kept: saved.pictures_kept,
+        missing: saved.missing ?? [],
+      };
   const summary = record.summary ? { ...record.summary } : undefined;
-  if (summary && Number.isInteger(saved.pictures_total) && Number.isInteger(saved.pictures_kept)) {
+  if (!replayed && summary && Number.isInteger(saved.pictures_total) && Number.isInteger(saved.pictures_kept)) {
     summary.pictures_total = saved.pictures_total;
     summary.pictures_missing = saved.pictures_total - saved.pictures_kept;
   }
@@ -117,14 +145,14 @@ export function toSaved(record, saved) {
   return {
     ...rest,
     state: 'finished',
-    outcome: savedOutcome(record, saved),
+    outcome: savedOutcome(record, facts),
     summary,
     result: {
       workspace: { id: saved.workspace.id, name: saved.workspace.name },
-      pictures_kept: saved.pictures_kept,
-      pictures_total: saved.pictures_total,
-      missing: saved.missing ?? [],
-      replayed: saved.replayed === true,
+      pictures_kept: facts.pictures_kept,
+      pictures_total: facts.pictures_total,
+      missing: facts.missing,
+      replayed,
     },
   };
 }
