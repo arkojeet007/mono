@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
-//! One disposable carrier per cloud connection. Account operations run
-//! only in the existing Agent for this installation. No credential I/O.
+//! Native Pool-mode Cloud Bots carrier and resident operator. Account
+//! operations run only in the existing Agent for this installation; no account
+//! credentials leave Agent.
+
+#[path = "bot_session/carrier.rs"]
+mod carrier;
+#[path = "bot_session/protocol.rs"]
+mod protocol;
+#[path = "bot_session/route.rs"]
+mod route;
+#[path = "bot_session/routines.rs"]
+mod routines;
+#[path = "bot_session/tools.rs"]
+mod tools;
+
 use koru_agent_wire::{
     AccountCommand, AccountOperationResult, AccountStage, AgentGreeting, BotSessionIntent,
     FRAME_VERSION, FromAgent, FromShell, PROTOCOL_VERSION, Push, Request, Response, ShellHello,
@@ -9,7 +22,7 @@ use koru_ipc::{Endpoint, frame};
 use koru_network_iroh::bot_session::Dialer;
 use std::{
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
@@ -26,7 +39,7 @@ fn receive<T: serde::de::DeserializeOwned>(r: &mut impl Read) -> io::Result<T> {
     Ok(value)
 }
 
-enum Operation {
+pub(crate) enum Operation {
     List {
         expected: (u64, String),
         after: Option<String>,
@@ -176,21 +189,131 @@ fn exchange(
     Err(denied())
 }
 
-fn authorize(operation: Operation) -> io::Result<AccountOperationResult> {
-    let root = koru_env::value(koru_env::name::KORU_ROOT).ok_or_else(denied)?;
-    if !Path::new(&root).is_absolute() {
-        return Err(denied());
+fn resolve_root_from(
+    env_root: Option<String>,
+    channel_root: Option<PathBuf>,
+) -> io::Result<PathBuf> {
+    match env_root {
+        Some(root) => {
+            let path = PathBuf::from(root);
+            if !path.is_absolute() {
+                return Err(denied());
+            }
+            Ok(path)
+        }
+        None => channel_root.ok_or_else(denied),
     }
-    let ep = Endpoint::for_service_root(koru_ipc::AGENT, koru_channel::segment(), Path::new(&root))
-        .map_err(|_| denied())?;
+}
+
+fn agent_endpoint_from(env_root: Option<String>, segment: &str) -> io::Result<Endpoint> {
+    match env_root {
+        Some(root) => {
+            let path = Path::new(&root);
+            if !path.is_absolute() {
+                return Err(denied());
+            }
+            Endpoint::for_service_channel_root(koru_ipc::AGENT, segment, path).map_err(|_| denied())
+        }
+        None => Endpoint::for_service(koru_ipc::AGENT, segment).map_err(|_| denied()),
+    }
+}
+
+fn resolve_root() -> io::Result<PathBuf> {
+    resolve_root_from(
+        koru_env::value(koru_env::name::KORU_ROOT),
+        koru_channel::channel_root(),
+    )
+}
+
+fn agent_endpoint() -> io::Result<Endpoint> {
+    agent_endpoint_from(
+        koru_env::value(koru_env::name::KORU_ROOT),
+        koru_channel::segment(),
+    )
+}
+
+pub(crate) fn authorize(operation: Operation) -> io::Result<AccountOperationResult> {
+    let ep = agent_endpoint()?;
     let stream = koru_ipc::connect(&ep).map_err(|_| denied())?;
     koru_ipc::set_timeouts(&stream, Some(Duration::from_secs(15)));
     exchange(&stream, &stream, operation)
 }
 
-async fn run() -> io::Result<()> {
+fn emit_status_line(event: &str) {
+    let mut out = io::stdout().lock();
+    let _ = writeln!(out, "{event}");
+    let _ = out.flush();
+}
+
+async fn run() -> u8 {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    if let [action, scope, account] = args.as_slice()
+
+    if let [action, provider] = args.as_slice()
+        && action == "move-tools"
+    {
+        let json = tools::inventory_json(provider);
+        let mut out = io::stdout().lock();
+        let _ = writeln!(out, "{json}");
+        let _ = out.flush();
+        return 0;
+    }
+
+    if let [action, selector] = args.as_slice()
+        && action == "prepare"
+    {
+        let Ok(root) = resolve_root() else {
+            return 2;
+        };
+        let state_dir = koru_agent_accounts::cloud_routes::state_dir(&root);
+        let Ok(self_exe) = std::env::current_exe() else {
+            return 2;
+        };
+        return route::run_prepare(&root, &state_dir, &self_exe, selector, emit_status_line);
+    }
+
+    if let [action, selector] = args.as_slice()
+        && action == "host"
+    {
+        let Ok(protocol::ParsedRequest::Move(parsed)) = protocol::parse_request(selector) else {
+            return 2;
+        };
+        let Ok(root) = resolve_root() else {
+            return 2;
+        };
+        let state_dir = koru_agent_accounts::cloud_routes::state_dir(&root);
+        let Ok(exe) = std::env::current_exe() else {
+            return 2;
+        };
+        let Some(exe_dir) = exe.parent().map(Path::to_path_buf) else {
+            return 2;
+        };
+        return route::run_host(root, state_dir, exe_dir, parsed, false, emit_status_line).await;
+    }
+
+    if let [action, bot_hex] = args.as_slice()
+        && action == "rejoin-pool"
+    {
+        let Ok(root) = resolve_root() else {
+            return 2;
+        };
+        let state_dir = koru_agent_accounts::cloud_routes::state_dir(&root);
+        let Ok(exe) = std::env::current_exe() else {
+            return 2;
+        };
+        let Some(exe_dir) = exe.parent().map(Path::to_path_buf) else {
+            return 2;
+        };
+        return route::run_rejoin_pool(root, state_dir, exe_dir, bot_hex, emit_status_line).await;
+    }
+
+    match run_carrier_subcommand(&args).await {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
+async fn run_carrier_subcommand(args: &[String]) -> io::Result<()> {
+    if let [action, scope, account] = args
         && action == "pods"
     {
         let expected = (scope.parse().map_err(|_| denied())?, account.clone());
@@ -219,7 +342,7 @@ async fn run() -> io::Result<()> {
             }
         }
     }
-    let (intent, mode, selector, pod_id) = match args.as_slice() {
+    let (intent, mode, selector, pod_id) = match args {
         [intent, mode, selector] => (intent, mode, selector, None),
         [intent, mode, selector, pod]
             if intent == "login"
@@ -307,23 +430,21 @@ async fn run() -> io::Result<()> {
         link.forward(tokio::io::stdin(), tokio::io::stdout()).await
     }
 }
+
 fn main() -> std::process::ExitCode {
     let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
     else {
-        return std::process::ExitCode::FAILURE;
+        return std::process::ExitCode::from(2);
     };
-    let result = runtime.block_on(run());
+    let code = runtime.block_on(run());
     // A console pipe read cannot be cancelled on every Windows build.
     runtime.shutdown_background();
-    if result.is_ok() {
-        std::process::ExitCode::SUCCESS
-    } else {
-        std::process::ExitCode::FAILURE
-    }
+    std::process::ExitCode::from(code)
 }
+
 #[cfg(test)]
 #[path = "bot_session/tests.rs"]
 mod tests;

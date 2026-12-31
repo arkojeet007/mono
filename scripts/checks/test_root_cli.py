@@ -122,12 +122,19 @@ class RootArguments(unittest.TestCase):
         expected = str(self.repo / ".dev-data/root-mode")
         self.assertIn("TEST_LAUNCH_ROOT=" + expected, result.stdout)
         self.assertFalse((self.repo / "--mcp").exists())
-        self.assertEqual(self.calls("cargo"), [[
-            "build", "--target-dir", str(self.repo / "target"),
-            "-p", "koru-agent", "-p", "koru", "-p", "koru-mcp",
-            "-p", "koru-voice-worker", "-p", "koru-read-worker",
-            "--features", "koru-read-worker/recognition",
-        ]])
+        self.assertEqual(self.calls("cargo"), [
+            [
+                "build", "--target-dir", str(self.repo / "target"),
+                "-p", "koru-agent", "-p", "koru", "-p", "koru-mcp",
+                "-p", "koru-voice-worker", "-p", "koru-read-worker",
+                "--features", "koru-read-worker/recognition",
+            ],
+            [
+                "build", "--target-dir", str(self.repo / "target"),
+                "-p", "koru-account-runtime", "--features", "bot-session",
+                "--bin", "koru-bot-session",
+            ],
+        ])
         self.assertIn(str(self.repo / "target/debug/koru-voice-worker.exe"), result.stdout)
         for cli in ["claude", "codex", "gemini"]:
             call = self.calls(cli)[0]
@@ -135,43 +142,38 @@ class RootArguments(unittest.TestCase):
             self.assertEqual(call[-2:], ["--root", expected])
             self.assertIn(str(self.repo / "target/debug/koru-mcp.exe"), call)
 
-    def test_cloud_root_builds_matching_preview_with_isolated_tickets(self):
-        companion = self.repo / ".dev-data/cloud-bot-preview"
-        companion.mkdir(parents=True)
-        (companion / "novnc").mkdir()
-        for name in ("koru-cloud-prepare.ps1", "koru-cloud-setup.ps1", "cloud_peer.exe",
-                     "computer.py", "route.py", "viewer.py"):
-            (companion / name).touch()
-        for name in ("agent37.host", "agent37.pool", "agent37.shared", "agent37.light"):
-            (companion / name).write_text("a" * 64)
+    def test_cloud_root_builds_native_bot_session_and_swaps_live_helper(self):
         build = self.repo / "target/debug"
         build.mkdir(parents=True)
         for name in ("koru", "koru-agent", "koru-mcp", "koru-read-worker",
                      "koru-voice-worker", "koru-bot-session"):
             (build / (name + ".exe")).touch()
-        (build / "vm-existing.json").touch()
         result = self.run_launcher("root", ".dev-data\\root-cloud")
         self.assert_ok(result)
-        self.assertIn("Move to cloud uses an existing account Pod", result.stdout)
-        self.assertIn("Test Pod checkout simulates deployment with Stripe test mode", result.stdout)
-        self.assertNotIn("placement preview (real VM)", result.stdout)
-        features = self.calls("cargo")[0][-1].split(",")
-        self.assertIn("koru/cloud-bot-preview", features)
-        self.assertIn("koru-agent/cloud-bot-preview", features)
+        self.assertEqual(self.calls("cargo"), [
+            [
+                "build", "--target-dir", str(self.repo / "target"),
+                "-p", "koru-agent", "-p", "koru", "-p", "koru-mcp",
+                "-p", "koru-voice-worker", "-p", "koru-read-worker",
+                "--features", "koru-read-worker/recognition",
+            ],
+            [
+                "build", "--target-dir", str(self.repo / "target"),
+                "-p", "koru-account-runtime", "--features", "bot-session",
+                "--bin", "koru-bot-session",
+            ],
+        ])
         out = self.repo / "target/cloud-preview"
-        for name in ("koru.exe", "koru-agent.exe", "koru-bot-session.exe", "koru-voice-worker.exe",
-                     "koru-cloud-prepare.ps1", "preview-agent.sha256", "agent37.pool"):
+        for name in ("koru.exe", "koru-agent.exe", "koru-bot-session.exe", "koru-voice-worker.exe"):
             self.assertTrue((out / name).is_file(), name)
-        self.assertFalse((out / "vm-existing.json").exists())
+        for legacy in ("koru-cloud-prepare.ps1", "route.py", "cloud_peer.exe", "agent37.pool"):
+            self.assertFalse((out / legacy).exists(), legacy)
         self.assertFalse((self.repo / "target/offline-preview").exists())
 
-        # An assigned Bot pins the companion and its ticket, but the account
-        # helper speaks the newly built Agent's protocol on every launch.
-        (out / "vm-assigned.json").write_text("keep ticket")
-        (out / "cloud_peer.exe").write_bytes(b"keep peer")
-        (out / "agent37.pool").write_text("b" * 64)
+        # Rebuilding while a live Bot connection keeps `koru-bot-session.exe`
+        # mapped must swap the new binary into place without terminating the
+        # running helper, then clean up `.old` on the following launch.
         helper = out / "koru-bot-session.exe"
-        # A live Bot keeps its executable mapped for the entire connection.
         # sort waits on stdin and lets us prove the old process survives.
         shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/sort.exe", helper)
         (build / "koru-bot-session.exe").write_bytes(b"new")
@@ -189,9 +191,6 @@ class RootArguments(unittest.TestCase):
         self.assertEqual(list(out.glob("koru-bot-session.exe.*")), [])
         self.assertIn("koru-bot-session", self.calls("cargo")[-1])
         self.assertEqual((out / "koru-bot-session.exe").read_bytes(), b"new")
-        self.assertEqual((out / "vm-assigned.json").read_text(), "keep ticket")
-        self.assertEqual((out / "cloud_peer.exe").read_bytes(), b"keep peer")
-        self.assertEqual((out / "agent37.pool").read_text(), "b" * 64)
 
     def test_spaces_metacharacters_and_trailing_slash_in_either_order(self):
         path = str(self.repo / "data !&%TEST_BRANCH%^ space") + "\\"
@@ -241,7 +240,7 @@ class RootArguments(unittest.TestCase):
         self.assert_ok(result)
         self.assertIn("TEST_LAUNCH_ROOT=" + first, result.stdout)
         self.assertIn("TEST_ACTION=Open;ROOT=" + second, result.stdout)
-        self.assertEqual(len(self.calls("cargo")), 1)
+        self.assertEqual(len(self.calls("cargo")), 2)
         for verb, action in [("root-open", "Open"), ("root-stop", "Stop")]:
             with self.subTest(verb=verb):
                 result = self.run_launcher(verb, first, second)

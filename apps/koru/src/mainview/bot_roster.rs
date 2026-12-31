@@ -126,6 +126,9 @@ impl MainView {
     /// navigator, using the actual tab and a fresh owner read.
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     pub(super) fn move_active_bot_to_cloud(&mut self) -> bool {
+        if !crate::bots::cloud_enabled() {
+            return false;
+        }
         let tab = self.tabs().active_tab();
         let TabView::Bot(view) = &tab.view else {
             return false;
@@ -153,7 +156,7 @@ impl MainView {
         let connected = {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             {
-                self.chat_connected(bot.as_uuid())
+                crate::bots::cloud_enabled() && self.chat_connected(bot.as_uuid())
             }
             #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
             {
@@ -231,7 +234,7 @@ impl MainView {
             },
         ];
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        {
+        if crate::bots::cloud_enabled() {
             let to_local = self.bulk_move_candidates_for(bots, true).len();
             let to_cloud = self.bulk_move_candidates_for(bots, false).len();
             items.extend([
@@ -689,7 +692,7 @@ impl MainView {
                 let in_cloud = self.bot_in_cloud(bot);
                 let items = bot_menu_items_with_cloud(self.explore.bots_mut(), bot, in_cloud);
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                let items = {
+                let items = if crate::bots::cloud_enabled() {
                     let row = self.explore.bots().menu_row(bot);
                     let mut items = items;
                     context_menu::set_cloud_refusal(row.as_ref().and_then(|row| {
@@ -720,6 +723,8 @@ impl MainView {
                             items.insert(at, self.chat_move_action(bot.as_uuid()));
                         }
                     }
+                    items
+                } else {
                     items
                 };
                 items

@@ -143,7 +143,7 @@ impl Pending {
                 Purge::Bot { bot, id }
                 | Purge::Thread {
                     bot: Some(bot), id, ..
-                } => match crate::cloud_route::local(bot, id) {
+                } => match crate::cloud_route::local(database.root.as_deref(), bot, id) {
                     Ok(guard) => Some(guard),
                     Err(error) => {
                         let _ = request.reply.try_send(Reply::Refused(error));

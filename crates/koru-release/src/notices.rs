@@ -214,10 +214,10 @@ pub(crate) fn generate(
     build: &Build,
     libraries: &[android::Library],
 ) -> Result<String, String> {
-    // The same features the package build turns on, so a crate only
-    // recognition brings is attributed exactly when it is shipped.
-    let features = crate::read_runtime::features(build.packages, &build.triples);
-    let metadata = metadata(root, &build.triples, features)?;
+    // The same features the package build turns on, so crates brought in by
+    // recognition or Windows `koru-bot-session` are attributed exactly when shipped.
+    let features = crate::package::build_features(build.packages, &build.triples);
+    let metadata = metadata(root, &build.triples, features.as_deref())?;
     let shipped = shipped(&metadata, build.packages)?;
     let records = read_records(&root.join(CRATES_DIR))?;
     let mut crates = Vec::with_capacity(shipped.len());

@@ -251,6 +251,7 @@ libc.workspace = true
 keyring.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+koru-bots-engine = { path = "../../crates/koru-bots-engine", features = ["provider-runtime", "cloud-bot-preview"] }
 koru-windows-input = { path = "../../crates/koru-windows-input" }
 rfd = "0.15"
 koru-winres = { path = "../../crates/koru-winres" }

@@ -60,13 +60,18 @@ const CONTROL: Key = Key::surface(SURFACE, "take-control");
 pub(crate) const PROFILE_SECTION: Key = Key::surface(SURFACE, "section-profile");
 pub(crate) mod profile;
 pub(crate) const MOVE: Key = Key::surface(SURFACE, "profile-move");
-pub(crate) const SECTIONS_ORDER: &[Section] = &[
-    Section::BotActivity,
-    Section::Routines,
-    Section::Artifacts,
+pub(crate) fn sections_order() -> &'static [Section] {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
-    Section::BotProfile,
-];
+    if crate::bots::cloud_enabled() {
+        return &[
+            Section::BotActivity,
+            Section::Routines,
+            Section::Artifacts,
+            Section::BotProfile,
+        ];
+    }
+    &[Section::BotActivity, Section::Routines, Section::Artifacts]
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Profile {
@@ -600,10 +605,11 @@ impl Surface {
         keys.push(ACTIVITY_SECTION);
         keys.extend([ROUTINES_SECTION, ARTIFACTS_SECTION]);
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        keys.push(PROFILE_SECTION);
-        #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        if self.preview.revision().is_some() {
-            keys.insert(0, CONTROL);
+        if crate::bots::cloud_enabled() {
+            keys.push(PROFILE_SECTION);
+            if self.preview.revision().is_some() {
+                keys.insert(0, CONTROL);
+            }
         }
         if let Some(profile) = &data.profile {
             keys.extend(profile::FIELDS);
@@ -663,7 +669,7 @@ impl Surface {
             }
         }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        if key == CONTROL && self.preview.revision().is_some() {
+        if crate::bots::cloud_enabled() && key == CONTROL && self.preview.revision().is_some() {
             return Some(Action::Control(data.bot));
         }
         if key == ACTIVITY_SECTION {
@@ -676,7 +682,7 @@ impl Surface {
             return Some(Action::Section(Section::Routines));
         }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        if key == PROFILE_SECTION {
+        if crate::bots::cloud_enabled() && key == PROFILE_SECTION {
             return Some(Action::Section(Section::BotProfile));
         }
         if let Some(profile) = &data.profile {
@@ -1034,7 +1040,7 @@ impl Surface {
         }
         let mut parts = vec![face, info];
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        if self.preview.revision().is_some() {
+        if crate::bots::cloud_enabled() && self.preview.revision().is_some() {
             parts.push(
                 row("Open desktop")
                     .id(CONTROL)
@@ -1145,23 +1151,35 @@ impl Surface {
         } else {
             self.artifacts_content(engine, data)
         };
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if crate::bots::cloud_enabled() {
+            return self.sections(
+                engine,
+                data,
+                content,
+                [
+                    ACTIVITY_SECTION,
+                    ROUTINES_SECTION,
+                    ARTIFACTS_SECTION,
+                    PROFILE_SECTION,
+                ],
+                [
+                    Words::RunTabActivity,
+                    Words::BotsRoutines,
+                    Words::ArtifactsTitle,
+                    Words::SetupProfileLabel,
+                ],
+            );
+        }
         self.sections(
             engine,
             data,
             content,
-            [
-                ACTIVITY_SECTION,
-                ROUTINES_SECTION,
-                ARTIFACTS_SECTION,
-                #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                PROFILE_SECTION,
-            ],
+            [ACTIVITY_SECTION, ROUTINES_SECTION, ARTIFACTS_SECTION],
             [
                 Words::RunTabActivity,
                 Words::BotsRoutines,
                 Words::ArtifactsTitle,
-                #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                Words::SetupProfileLabel,
             ],
         )
     }

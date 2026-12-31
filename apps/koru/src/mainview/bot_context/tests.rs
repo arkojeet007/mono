@@ -809,7 +809,7 @@ fn context_library_bound_memory_and_geometry_are_host_fed() {
     let semantic = v.bot_context_semantics(&cx).unwrap();
     assert_eq!(
         semantic.children.len(),
-        SECTIONS_ORDER.len() + 4,
+        sections_order().len() + 4,
         "one selector per section, the chat menu, close and one row per artifact"
     );
     assert!(

@@ -90,6 +90,38 @@ pub(crate) fn cloud_provider(provider: &str) -> bool {
     )
 }
 
+/// Whether customer-visible Cloud Bots UI and placement watchers are enabled
+/// for `channel`. Compiled into Windows builds by default, enabled on Internal
+/// and Nightly, and kept off on Stable and Beta until launch.
+pub(crate) fn cloud_enabled_on(channel: koru_channel::ReleaseChannel) -> bool {
+    cfg!(all(windows, feature = "cloud-bot-preview"))
+        && matches!(
+            channel,
+            koru_channel::ReleaseChannel::Internal | koru_channel::ReleaseChannel::Nightly
+        )
+}
+
+/// Whether customer-visible Cloud Bots UI and placement watchers are enabled
+/// for this build's release channel.
+pub(crate) fn cloud_enabled() -> bool {
+    cloud_enabled_on(koru_channel::ReleaseChannel::of_this_build())
+}
+
+#[cfg(test)]
+mod cloud_gate_tests {
+    use super::cloud_enabled_on;
+    use koru_channel::ReleaseChannel;
+
+    #[test]
+    fn cloud_bots_enabled_only_on_windows_internal_and_nightly() {
+        let compiled = cfg!(all(windows, feature = "cloud-bot-preview"));
+        assert_eq!(cloud_enabled_on(ReleaseChannel::Internal), compiled);
+        assert_eq!(cloud_enabled_on(ReleaseChannel::Nightly), compiled);
+        assert!(!cloud_enabled_on(ReleaseChannel::Beta));
+        assert!(!cloud_enabled_on(ReleaseChannel::Stable));
+    }
+}
+
 pub(crate) use roster::BotsRoster;
 pub(crate) use view::BotView;
 

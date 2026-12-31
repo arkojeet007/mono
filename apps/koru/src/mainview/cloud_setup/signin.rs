@@ -177,31 +177,23 @@ pub(super) fn run(
         return Ok(Stage::Busy);
     }
     let kind = selection.provider;
-    let (command, request) = selection.signin();
-    // The matching companion resolves the same destination as the move.
-    // Never try a second sign-in path after a missing or outdated helper.
+    let (_, request) = selection.signin();
+    // Native Pool sign-in always routes through the sibling `koru-bot-session.exe`.
     let exe = env::current_exe()?;
-    let pool = selection.target == "s1" && exe.with_file_name("agent37.pool").is_file();
-    if pool != destination.is_some() {
+    let pool = selection.target == "s1";
+    let Some(pod) = destination.filter(|_| pool) else {
         return Ok(Stage::Failed);
-    }
-    let mut login = if pool {
-        let light = selector
-            .split(".tools-")
-            .next()
-            .is_some_and(|s| s.ends_with(".light"));
-        let mut cmd = Command::new(exe.with_file_name("koru-bot-session.exe"));
-        cmd.args(["login", if light { "light" } else { "resident" }]);
-        cmd
-    } else {
-        let mut cmd = Command::new(exe.with_file_name("cloud_peer.exe"));
-        cmd.arg(command);
-        cmd
     };
-    login.arg(request);
-    if let Some(pod) = destination {
-        login.arg(pod.to_string());
-    }
+    let light = selector
+        .split(".tools-")
+        .next()
+        .is_some_and(|s| s.ends_with(".light"));
+    let mut login = Command::new(exe.with_file_name("koru-bot-session.exe"));
+    login
+        .args(["login", if light { "light" } else { "resident" }])
+        .arg(request)
+        .arg(pod.to_string());
+    crate::cloud_desktop::routes::apply_bot_session_env(&mut login);
     let mut child = login
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -466,3 +466,54 @@ fn unreadable_state_blocks_the_legacy_helper_even_after_a_success_event() {
     assert!(!routes.can_view(id) && !routes.can_return(id));
     assert!(!routes.legacy_viewer_allowed());
 }
+
+#[test]
+fn read_in_root_defaults_to_native_pool_without_markers_and_reads_handoffs() {
+    use sha2::{Digest, Sha256};
+
+    let root = tempfile::tempdir().unwrap();
+    let fresh = Routes::read_in_root(root.path()).unwrap();
+    assert!(fresh.account_pod());
+    assert!(fresh.supports_light());
+    assert!(fresh.is_empty());
+    assert!(fresh.allows_shared(Uuid::new_v4(), 0));
+
+    let owner = Uuid::new_v4();
+    let workspace = Uuid::new_v4();
+    let bot = Uuid::new_v4();
+    let state = state_dir(root.path());
+    let handoffs = handoffs_dir(root.path());
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&handoffs).unwrap();
+
+    let ticket_bytes = hosted_ticket(bot, owner, 3);
+    std::fs::write(
+        state.join(format!("vm-{}.json", bot.simple())),
+        &ticket_bytes,
+    )
+    .unwrap();
+    let mut canonical: serde_json::Value = serde_json::from_slice(&ticket_bytes).unwrap();
+    canonical.sort_all_objects();
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&canonical).unwrap())
+    );
+    let receipt = serde_json::json!({
+        "phase": "closed",
+        "scope": [owner, workspace, bot, "claude"],
+        "ticket": digest,
+        "transfer": Uuid::new_v4(),
+    });
+    std::fs::write(
+        handoffs.join(format!("{bot}.json")),
+        serde_json::to_vec(&receipt).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(handoffs.join(format!("{bot}.pending")), b"packed").unwrap();
+
+    let loaded = Routes::read_in_root(root.path()).unwrap();
+    assert!(loaded.account_pod());
+    assert!(loaded.contains(bot));
+    assert!(loaded.return_ready(bot));
+    assert!(loaded.can_return(bot));
+}

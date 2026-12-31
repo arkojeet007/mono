@@ -803,7 +803,7 @@ fn escape_cancel_and_close_create_nothing() {
 #[test]
 fn tab_follows_the_visual_order() {
     let mut fx = open();
-    let cloud_action = if CLOUD_AVAILABLE {
+    let cloud_action = if cloud_available() {
         CLOUD
     } else {
         JOIN_WAITLIST

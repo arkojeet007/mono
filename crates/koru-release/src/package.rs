@@ -199,7 +199,35 @@ pub(crate) const CHANNEL_BINARIES: &[(&str, &str)] = &[
     ("koru-mcp", koru_update::MCP_EXE),
     ("koru-voice-worker", koru_update::VOICE_EXE),
     ("koru-read-worker", koru_update::READ_EXE),
+    ("koru-account-runtime", koru_update::BOT_SESSION_EXE),
 ];
+
+/// Features to pass to `cargo build` and `cargo metadata` for `packages`
+/// across `triples`: combines `koru-read-worker/recognition` (where pinned)
+/// and `koru-account-runtime/bot-session` (on Windows).
+pub(crate) fn build_features(packages: &[&str], triples: &[String]) -> Option<String> {
+    let mut features = Vec::new();
+    if let Some(read_feature) = crate::read_runtime::features(packages, triples) {
+        features.push(read_feature);
+    }
+    if packages.contains(&"koru-account-runtime")
+        && triples.iter().any(|triple| triple.contains("windows"))
+    {
+        features.push("koru-account-runtime/bot-session");
+    }
+    (!features.is_empty()).then(|| features.join(","))
+}
+
+pub(crate) fn build_features_for_this_build(packages: &[&str]) -> Option<String> {
+    let mut features = Vec::new();
+    if let Some(read_feature) = crate::read_runtime::features_for_this_build(packages) {
+        features.push(read_feature);
+    }
+    if cfg!(windows) && packages.contains(&"koru-account-runtime") {
+        features.push("koru-account-runtime/bot-session");
+    }
+    (!features.is_empty()).then(|| features.join(","))
+}
 
 /// **Linux ships without the voice worker** until Linux rung 3 builds it
 /// (`docs/features/linux/`). A stub binary was rejected: a binary that
@@ -909,12 +937,15 @@ fn run_cargo(
     }
     // **The read worker recognizes where its ONNX Runtime is pinned**, linked
     // from the library fetch-voice-runtime extracted and verified, and checked
-    // again after the build (`read_runtime::check_this_build`).
-    if let Some(features) = crate::read_runtime::features_for_this_build(packages) {
-        command.args(["--features", features]);
-        if let Some(dir) = crate::read_runtime::lib_dir(root) {
-            command.env(koru_read_paddle::artifacts::ORT_LIB_PATH, dir);
-        }
+    // again after the build (`read_runtime::check_this_build`), and Windows
+    // builds `koru-bot-session.exe` through `koru-account-runtime/bot-session`.
+    if let Some(features) = build_features_for_this_build(packages) {
+        command.args(["--features", &features]);
+    }
+    if crate::read_runtime::features_for_this_build(packages).is_some()
+        && let Some(dir) = crate::read_runtime::lib_dir(root)
+    {
+        command.env(koru_read_paddle::artifacts::ORT_LIB_PATH, dir);
     }
     command
         .env("KORU_VERSION", version)
@@ -2687,7 +2718,31 @@ mod tests {
                 CHANNEL_BINARIES
                     .contains(&("koru-com-notification", koru_update::COM_NOTIFICATION_EXE))
             );
+            assert!(
+                CHANNEL_BINARIES.contains(&("koru-account-runtime", koru_update::BOT_SESSION_EXE))
+            );
         }
+        assert_eq!(
+            build_features(
+                &["koru-read-worker", "koru-account-runtime"],
+                &["x86_64-pc-windows-msvc".to_owned()],
+            ),
+            Some("koru-read-worker/recognition,koru-account-runtime/bot-session".to_owned())
+        );
+        assert_eq!(
+            build_features(
+                &["koru-read-worker", "koru-account-runtime"],
+                &["aarch64-pc-windows-msvc".to_owned()],
+            ),
+            Some("koru-account-runtime/bot-session".to_owned())
+        );
+        assert_eq!(
+            build_features(
+                &["koru-read-worker", "koru-account-runtime"],
+                &["x86_64-unknown-linux-gnu".to_owned()],
+            ),
+            Some("koru-read-worker/recognition".to_owned())
+        );
         assert_eq!(
             MAC_NOTIFICATION_OWNER_PACKAGE,
             koru_native_notifications::MAC_OWNER_EXECUTABLE

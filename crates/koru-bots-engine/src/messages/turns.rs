@@ -186,13 +186,15 @@ impl Database {
         // peer messages. Never combine them in one claimed delivery. The
         // worker already holds the shared placement lock for this turn.
         #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
-        if matches!(
-            provenance.map(|p| &p.account),
-            Some(crate::carrier::LaunchAccount::Unknown)
-        ) && crate::bot_worker::runtime::preview::placement(bot)
-            .map_err(|_| Error::EngineUnavailable)?
-            .ticket
-            .is_some()
+        if let Some(root) = self.root.as_deref()
+            && matches!(
+                provenance.map(|p| &p.account),
+                Some(crate::carrier::LaunchAccount::Unknown)
+            )
+            && crate::bot_worker::runtime::preview::placement(root, bot)
+                .map_err(|_| Error::EngineUnavailable)?
+                .ticket
+                .is_some()
         {
             limit = 1;
         }

@@ -199,7 +199,12 @@ fn run(bot_byte: u8, thread_byte: u8, label: &'static str, shared: bool, previou
     }
     let mut pool = Pool::new(worker, BotDatabase::in_memory().unwrap()).unwrap();
     for round in 1..=2 {
-        let placement = preview::placement(bot).expect("invalid placement");
+        let dir = std::env::current_exe()
+            .expect("current_exe")
+            .parent()
+            .expect("exe dir")
+            .to_path_buf();
+        let placement = preview::placement_in_dir(&dir, bot).expect("invalid placement");
         let ticket = placement.ticket.as_ref().expect("missing fixture route");
         assert!(
             ticket.owner == owner

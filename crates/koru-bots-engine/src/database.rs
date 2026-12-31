@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -111,6 +111,7 @@ pub(crate) const SCHEMA: Schema = Schema {
 /// Owned by the engine actor. No connection is shared with a Bot worker.
 pub struct Database {
     pub(crate) connection: Connection,
+    pub(crate) root: Option<PathBuf>,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     pub(crate) cloud_inbox: crate::cloud_inbox::Inbox,
     assign_summary_rev: Arc<AtomicU64>,
@@ -119,11 +120,13 @@ pub struct Database {
 
 impl Database {
     pub fn open(root: &Path) -> Result<Self, Error> {
-        Self::from_connection(koru_sqlite::open_with_preflight(
+        let mut db = Self::from_connection(koru_sqlite::open_with_preflight(
             &SCHEMA,
             &root.join("bots").join(DATABASE_NAME),
             compatibility::preflight,
-        )?)
+        )?)?;
+        db.root = Some(root.to_path_buf());
+        Ok(db)
     }
 
     /// Same schema and durability configuration, with no filesystem effects.
@@ -208,6 +211,7 @@ impl Database {
         }))?;
         Ok(Self {
             connection,
+            root: None,
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             cloud_inbox: Default::default(),
             assign_summary_rev,
