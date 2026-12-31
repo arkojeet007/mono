@@ -19,10 +19,17 @@
 import { limitStored, processCapture } from './capture.mjs';
 import { chunkPart } from './chunks.mjs';
 import { fitsInMessage, LIMITS, utf8 } from './framing.mjs';
-import { buildBegin, buildCommit, buildHello, validateFromHelper } from './messages.mjs';
+import {
+  buildBegin,
+  buildCancel,
+  buildCommit,
+  buildHello,
+  validateFromHelper,
+} from './messages.mjs';
 import {
   markShown,
   newRecord,
+  toCancelling,
   toCaptured,
   toFailedKept,
   toNothingKept,
@@ -36,6 +43,9 @@ import {
 
 /** The whole save has 90 seconds from the click (R11). */
 export const SAVE_DEADLINE_MS = 90_000;
+
+/** The saves running in this background, by clip id: what **Cancel** reaches. */
+const running = new Map();
 
 /**
  * Whether Koru's `ready` fixes the clip's destination (D14, TECHNICAL §6).
@@ -136,9 +146,24 @@ export function openAttempt(connect) {
 
 /**
  * Saves the page in `tab` ({ id, url, title }). Resolves to the record as it
- * was last written, or `{ clip_id, state: 'not_scriptable' }` when the page
+ * was last written; `{ clip_id, state: 'not_scriptable' }` when the page
  * could not show the confirmation (the Koru panel says so, from a later
- * increment; nothing is recorded).
+ * increment; nothing is recorded); or `{ clip_id, state: 'cancelled' }` when
+ * the person pressed **Cancel** and nothing of the page is in Koru.
+ *
+ * **Cancel** (D25; TECHNICAL §7 "Cancel, by state", §8 "Cancel") is pressed
+ * on the confirmation while it says *Saving…*, and reaches this save through
+ * `cancelSave`:
+ * - **Before anything is sent** (`reading`, `captured`): the record and the
+ *   page go, the port is closed, and the confirmation closes.
+ * - **While sending** (`sending`): the record becomes `cancelling` and keeps
+ *   everything, and `cancel` goes on the same port. `cancelled`, or a settled
+ *   `error`: nothing is in Koru, and the record goes. `saved`: Koru had it,
+ *   and the person sees it saved, with **Undo** (D16). Never "cancelled"
+ *   about a clip in Koru.
+ * - **No answer** to the `cancel` after `commit`: Koru may have the clip, and
+ *   the record stays `cancelling`. Asking again on a new port (D19) is
+ *   Increment 10's.
  */
 export async function saveTab(deps, tab) {
   const { store, page, clock, words, identity, log } = deps;
@@ -176,6 +201,41 @@ export async function saveTab(deps, tab) {
 
   // Two things start at once: the confirmation, and the port with `hello`.
   const attempt = openAttempt(deps.connect);
+
+  // Cancel: asked once, from the confirmation (D25).
+  let cancelAsked = false;
+  let pressCancel;
+  const cancelPressed = new Promise((resolve) => {
+    pressCancel = resolve;
+  });
+  running.set(clipId, {
+    cancel() {
+      if (cancelAsked) return false;
+      cancelAsked = true;
+      pressCancel({ kind: 'cancel' });
+      return true;
+    },
+  });
+  // Nothing of the page is in Koru, and that is known: the record and the
+  // page go, and then the confirmation (TECHNICAL §8, "Cancel").
+  const dropCancelled = async () => {
+    attempt.close();
+    const state = record.state;
+    try {
+      await store.delete(clipId);
+    } catch {
+      log('record_write_failed', { clip_id: clipId, state: 'cancelled' });
+    }
+    log('cancelled', { clip_id: clipId, state });
+    await page.hide(tab.id).catch(() => {});
+    return { clip_id: clipId, state: 'cancelled' };
+  };
+  // While sending: everything is kept until Koru answers the `cancel`.
+  const startCancelling = async () => {
+    await write(toCancelling(record));
+    attempt.send(buildCancel({ clipId }));
+    log('cancelling', { clip_id: clipId, commit_sent: record.commit_sent === true });
+  };
   let expire;
   const expired = new Promise((resolve) => {
     expire = resolve;
@@ -197,7 +257,7 @@ export async function saveTab(deps, tab) {
       }),
     );
     const showing = await bounded(
-      page.show(tab.id, words.saving()).then(
+      page.show(tab.id, words.saving(clipId)).then(
         () => true,
         () => false,
       ),
@@ -217,8 +277,9 @@ export async function saveTab(deps, tab) {
       { failed: true },
     );
 
-    // Koru's answer to `hello`.
-    const answer = await attempt.next();
+    // Koru's answer to `hello`, unless Cancel comes first.
+    const answer = await Promise.race([attempt.next(), cancelPressed]);
+    if (answer.kind === 'cancel') return await dropCancelled();
     let hello;
     if (answer.kind === 'lost') {
       hello = { kind: 'lost', code: answer.reason };
@@ -262,8 +323,9 @@ export async function saveTab(deps, tab) {
       return record;
     }
 
-    // The page's reading.
-    const reading = await capturing;
+    // The page's reading, unless Cancel comes first.
+    const reading = await Promise.race([capturing, cancelPressed]);
+    if (reading.kind === 'cancel') return await dropCancelled();
     if (reading.failed) {
       attempt.close();
       await write(toNothingKept(record, { reason: 'not_read' }));
@@ -281,6 +343,7 @@ export async function saveTab(deps, tab) {
     } catch {
       log('record_write_failed', { clip_id: clipId, state: 'captured' });
     }
+    if (cancelAsked) return await dropCancelled();
 
     if (hello.kind !== 'ready') {
       if (hello.kind === 'needs_setup' && kept) {
@@ -347,15 +410,43 @@ export async function saveTab(deps, tab) {
     for (const chunk of parts) sent = sent && attempt.send(chunk);
     if (!sent) return await failBeforeCommit(attempt.ended?.reason ?? 'port_lost');
 
-    // `commit_sent` is on disk before `commit` leaves: from here Koru may publish.
-    await write(withCommitSent(record));
-    attempt.send(
-      buildCommit({ clipId, sent: [], leftOut: record.left_out, closedEarly: false }),
-    );
+    if (cancelAsked) {
+      // Pressed while the page went out: `commit` is never sent, so nothing
+      // can be published; the helper is told, and answers.
+      await startCancelling();
+    } else {
+      // `commit_sent` is on disk before `commit` leaves: from here Koru may publish.
+      await write(withCommitSent(record));
+      attempt.send(
+        buildCommit({ clipId, sent: [], leftOut: record.left_out, closedEarly: false }),
+      );
+    }
 
+    // The answer. A press of Cancel may still come while it is awaited; the
+    // read in flight is kept, so no message is lost to a race.
+    let inFlight = null;
+    const nextOrCancel = async () => {
+      inFlight ??= attempt.next();
+      const got =
+        record.state === 'cancelling' ? await inFlight : await Promise.race([inFlight, cancelPressed]);
+      if (got.kind !== 'cancel') inFlight = null;
+      return got;
+    };
     for (;;) {
-      const next = await attempt.next();
+      const next = await nextOrCancel();
+      if (next.kind === 'cancel') {
+        await startCancelling();
+        continue;
+      }
+      const cancelling = record.state === 'cancelling';
       if (next.kind === 'lost') {
+        if (cancelling && !record.commit_sent) return await dropCancelled();
+        if (cancelling) {
+          // Koru may have the clip: the record stays `cancelling` (D19 is
+          // Increment 10's).
+          log('cancel_unanswered', { clip_id: clipId, code: next.reason });
+          break;
+        }
         // Lost, or 90 seconds, after `commit`: unsettled (D18).
         await write(toUnconfirmed(record, { code: next.reason }));
         log('unconfirmed', { clip_id: clipId, code: next.reason });
@@ -364,11 +455,23 @@ export async function saveTab(deps, tab) {
       const m = next.message;
       if (m.type === 'progress' && m.clip_id === clipId) continue;
       if (m.type === 'saved' && m.clip_id === clipId) {
+        // From `cancelling` too: Koru had it, and says so (D16).
         attempt.close();
         await write(toSaved(record, m));
         break;
       }
+      if (cancelling && m.type === 'cancelled' && m.clip_id === clipId) {
+        return await dropCancelled();
+      }
       attempt.close();
+      if (cancelling && m.type === 'error' && m.code !== 'unconfirmed') {
+        // Settled, and the person cancelled: nothing is in Koru.
+        return await dropCancelled();
+      }
+      if (cancelling) {
+        log('cancel_unanswered', { clip_id: clipId, code: m.type === 'error' ? m.code : 'protocol' });
+        break;
+      }
       if (m.type === 'error' && m.code !== 'unconfirmed') {
         // Settled: this attempt published nothing and never will.
         await write(
@@ -389,5 +492,48 @@ export async function saveTab(deps, tab) {
   } finally {
     clock.clearTimeout(deadline);
     attempt.close();
+    running.delete(clipId);
   }
+}
+
+/** The states whose record says nothing of the page is in Koru, and that it is known. */
+const NOTHING_WITH_KORU = new Set(['reading', 'captured', 'waiting', 'failed_kept']);
+
+/**
+ * **Cancel**, pressed for `clipId` on the confirmation in tab `tabId`. A
+ * save still running here is told, and goes on from where it is. Otherwise
+ * the record says what Cancel can do (TECHNICAL §7, "Cancel, by state"):
+ * - nothing of the page is in Koru, and that is known: the record goes, and
+ *   the confirmation closes;
+ * - the record is finished: the answer has come, and the confirmation shows
+ *   it again. A saved clip is never called cancelled (D16);
+ * - Koru may have it (`unconfirmed`, `cancelling`, or `sending` after
+ *   `commit`): asking Koru again on a new port (D19) is Increment 10's, and
+ *   nothing changes here.
+ *
+ * Resolves to `asked`, `already` (a second press), `cancelled`, `finished`,
+ * `none` (no record), or `later`.
+ */
+export async function cancelSave(deps, { clipId, tabId }) {
+  const live = running.get(clipId);
+  if (live) return { outcome: live.cancel() ? 'asked' : 'already' };
+  const { store, page, words, log } = deps;
+  const record = await store.get(clipId);
+  if (!record) {
+    await page.hide(tabId).catch(() => {});
+    return { outcome: 'none' };
+  }
+  if (NOTHING_WITH_KORU.has(record.state) || (record.state === 'sending' && !record.commit_sent)) {
+    await store.delete(clipId);
+    log('cancelled', { clip_id: clipId, state: record.state });
+    await page.hide(tabId).catch(() => {});
+    return { outcome: 'cancelled' };
+  }
+  if (record.state === 'finished') {
+    const view = words.forRecord(record);
+    if (view) await page.show(tabId, view).catch(() => {});
+    return { outcome: 'finished' };
+  }
+  log('cancel_later', { clip_id: clipId, state: record.state });
+  return { outcome: 'later' };
 }

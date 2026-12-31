@@ -138,6 +138,10 @@
     "message": "Undo",
     "description": "The confirmation's button that moves the saved page to Koru's Trash."
   },
+  "action_cancel": {
+    "message": "Cancel",
+    "description": "The confirmation's button while it says Saving…: stops the save. If Koru already has the page, the confirmation shows it saved, with Undo."
+  },
   "clip_in_trash": {
     "message": "This page is in Koru's Trash",
     "description": "Open in Koru or Undo found the page deleted in Koru and still in its Trash (D13)."

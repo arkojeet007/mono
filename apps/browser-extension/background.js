@@ -7,7 +7,7 @@
 
 import { act } from './src/act.mjs';
 import { isClipId } from './src/messages.mjs';
-import { saveTab } from './src/save.mjs';
+import { cancelSave, saveTab } from './src/save.mjs';
 import { IndexedDbStore } from './src/store-idb.mjs';
 import { makeWords } from './src/words.mjs';
 
@@ -122,16 +122,23 @@ function save(tab) {
 }
 
 /**
- * Open in Koru or Undo, pressed on the confirmation (page/confirmation.js).
- * Only this extension's own script in a tab can send it, and only with a
- * clip id: the record says the rest.
+ * Open in Koru, Undo or Cancel, pressed on the confirmation
+ * (page/confirmation.js). Only this extension's own script in a tab can send
+ * it, and only with a clip id: the record says the rest.
  */
 function onAction(message, sender) {
   if (sender.id !== chrome.runtime.id || !sender.tab || sender.tab.id === undefined) return;
   if (message?.type !== 'koru-clip-action' || !isClipId(message.clip_id)) return;
+  const tabId = sender.tab.id;
+  if (message.action === 'cancel') {
+    cancelSave(deps, { clipId: message.clip_id, tabId }).catch((error) =>
+      log('cancel_failed', { name: error?.name ?? 'Error' }),
+    );
+    return;
+  }
   if (message.action !== 'open' && message.action !== 'undo') return;
-  act(deps, { clipId: message.clip_id, purpose: message.action, tabId: sender.tab.id }).catch(
-    (error) => log('act_failed', { name: error?.name ?? 'Error' }),
+  act(deps, { clipId: message.clip_id, purpose: message.action, tabId }).catch((error) =>
+    log('act_failed', { name: error?.name ?? 'Error' }),
   );
 }
 

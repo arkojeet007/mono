@@ -125,9 +125,23 @@ function replayedFacts(record) {
   };
 }
 
-/** Koru has the clip. The page is dropped; the summary and the result stay. */
+/**
+ * The person pressed **Cancel** while the page was being sent (TECHNICAL §7,
+ * "Cancel, by state"). Everything stays until Koru answers the `cancel`: it
+ * may have the clip already (D16).
+ */
+export function toCancelling(record) {
+  from(record, ['sending'], 'be cancelled');
+  return { ...record, state: 'cancelling' };
+}
+
+/**
+ * Koru has the clip. The page is dropped; the summary and the result stay.
+ * From `cancelling` too: a Cancel that came after Koru saved shows the saved
+ * result, with Undo (D16).
+ */
 export function toSaved(record, saved) {
-  from(record, ['reading', 'captured', 'sending', 'unconfirmed'], 'be saved');
+  from(record, ['reading', 'captured', 'sending', 'cancelling', 'unconfirmed'], 'be saved');
   const replayed = saved.replayed === true;
   const facts = replayed
     ? replayedFacts(record)

@@ -11,7 +11,8 @@
 //     clip_id?, actions?: [{ action, label }], notice? }
 // `tone` picks the icon: progress, saved, missing, link, not_saved, needs_you,
 // info. `settled` views go away by themselves after a few seconds. A saved
-// view carries its clip and **Open in Koru** and **Undo** (act.mjs).
+// view carries its clip and **Open in Koru** and **Undo** (act.mjs); the
+// saving view carries its clip and **Cancel** (save.mjs, D25).
 
 export function makeWords(getMessage, { locale = 'en', dir = 'ltr' } = {}) {
   const numbers = new Intl.NumberFormat(locale);
@@ -87,9 +88,15 @@ export function makeWords(getMessage, { locale = 'en', dir = 'ltr' } = {}) {
   return {
     t,
 
-    /** At the click, and while the page is read and sent. */
-    saving() {
-      return view('progress', t('confirmation_saving'), { settled: false });
+    /**
+     * At the click, and while the page is read and sent: **Cancel** stops it
+     * (D25; design/Confirmation.dc.html, "While saving"). Without a clip,
+     * the view has no button.
+     */
+    saving(clipId) {
+      const shown = view('progress', t('confirmation_saving'), { settled: false });
+      if (!clipId) return shown;
+      return { ...shown, clip_id: clipId, actions: [{ action: 'cancel', label: t('action_cancel') }] };
     },
 
     /**
