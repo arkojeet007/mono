@@ -318,6 +318,42 @@ fn main() {
                 Err(e) => fatal(&e.to_string()),
             }
         }
+        // **The uninstaller's, beside `unregister-url-scheme`** (web clipper
+        // PLAN, Increment 12). It removes only what holds exactly what this
+        // build writes, then the manifest those pointed at; anything another
+        // channel or the person put there is left. A build that registers
+        // nothing (a development build without `KORU_CLIP_REGISTER`, an
+        // explicit root, a channel no extension is accepted on) has nothing to
+        // remove, and says so with success, so an uninstall never stops here.
+        cli::Command::UnregisterBrowserHosts => {
+            let setup = koru_browser_host::Setup::from_environment(
+                paths.root(),
+                paths.explicit_root().is_some(),
+            )
+            .unwrap_or_else(|error| fatal(&format!("this executable has no path: {error}")));
+            match koru_browser_host::unregister(&setup, &mut koru_browser_host::NativeWriter) {
+                Ok(report) if report.failures.is_empty() => println!(
+                    "web-clip helper registration: {} removed, {} left as they were",
+                    report.written, report.unchanged
+                ),
+                Ok(report) => {
+                    let codes: Vec<&str> =
+                        report.failures.iter().map(|failure| failure.code).collect();
+                    fatal(&format!(
+                        "web-clip helper registration not wholly removed: {}",
+                        codes.join(", ")
+                    ))
+                }
+                Err(skipped) if !skipped.is_failure() => println!(
+                    "web-clip helper registration: nothing registered by this build ({})",
+                    skipped.code()
+                ),
+                Err(skipped) => fatal(&format!(
+                    "web-clip helper registration not removed: {}",
+                    skipped.code()
+                )),
+            }
+        }
         cli::Command::RegisterDirectoryIntegration
         | cli::Command::UnregisterDirectoryIntegration
         | cli::Command::CleanupDirectoryIntegration => {

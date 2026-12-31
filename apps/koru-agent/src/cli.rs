@@ -63,6 +63,9 @@ pub enum Command {
     RegisterUrlScheme,
     /// Stop opening them.
     UnregisterUrlScheme,
+    /// Remove what this build told the browsers about the web-clip helper,
+    /// for the uninstaller.
+    UnregisterBrowserHosts,
     /// Add this installation to user PATH and the folder menus.
     RegisterDirectoryIntegration,
     /// Remove only this installation's owned PATH and folder-menu entries.
@@ -241,6 +244,10 @@ const COMMANDS: &[(&str, &str)] = &[
         "handle koru:// links with this build",
     ),
     ("unregister-url-scheme", "stop handling koru:// links"),
+    (
+        "unregister-browser-hosts",
+        "remove this build's web-clip helper registration (used by the uninstaller)",
+    ),
     (
         "register-directory-integration",
         "add this installation to user PATH and folder menus",
@@ -440,6 +447,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Invocation, Reje
             "unregister-directory-integration" => Command::UnregisterDirectoryIntegration,
             "cleanup-directory-integration" => Command::CleanupDirectoryIntegration,
             "unregister-url-scheme" => Command::UnregisterUrlScheme,
+            "unregister-browser-hosts" => Command::UnregisterBrowserHosts,
             "open-url" => {
                 // The one verb that consumes what follows it. A missing URL is
                 // a rejection rather than a launch with nothing to open.

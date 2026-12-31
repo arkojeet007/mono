@@ -341,6 +341,12 @@ Section "Uninstall"
   ; Workspaces and settings live under %LOCALAPPDATA%\Koru and stay.
   ${If} ${FileExists} "$INSTDIR\koru-agent.exe"
     ExecWait '"$INSTDIR\koru-agent.exe" unregister-url-scheme'
+    ; The web clipper's browser registration: each browser's
+    ; NativeMessagingHosts\do.koru.clip key under HKCU that still names this
+    ; installation's manifest, then that manifest. Like the line above, a
+    ; failure does not keep the programs: a key left behind names a helper
+    ; that is gone, which the extension reads as Koru not being installed.
+    ExecWait '"$INSTDIR\koru-agent.exe" unregister-browser-hosts'
     ClearErrors
     StrCpy $0 -1
     ExecWait '"$INSTDIR\koru-agent.exe" cleanup-directory-integration' $0

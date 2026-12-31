@@ -346,6 +346,19 @@ fn the_url_scheme_verbs_parse() {
     );
 }
 
+/// The uninstaller's (web clipper PLAN, Increment 12). With `--root`, the
+/// root is kept: an isolated root's registration is its own to remove.
+#[test]
+fn the_browser_hosts_verb_parses_with_and_without_a_root() {
+    assert_eq!(
+        parse_args(&["unregister-browser-hosts"]).unwrap().command,
+        Command::UnregisterBrowserHosts
+    );
+    let rooted = parse_args(&["unregister-browser-hosts", "--root", "isolated"]).unwrap();
+    assert_eq!(rooted.command, Command::UnregisterBrowserHosts);
+    assert_eq!(rooted.root, Some(PathBuf::from("isolated")));
+}
+
 #[test]
 fn directory_integration_commands_parse_without_losing_explicit_root() {
     for (command, expected) in [
