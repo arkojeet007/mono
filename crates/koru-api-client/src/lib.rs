@@ -2367,14 +2367,12 @@ fn spawn_agent_at(root: Option<&Path>) -> Result<()> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    detach(&mut command);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    command
-        .spawn()
+    spawn_detached(&mut command)
         .map(|_| ())
         .map_err(|error| boundary_error(format!("Koru Agent could not start: {error}")))
 }
@@ -2401,23 +2399,56 @@ fn spawn_agent() -> Result<()> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    detach(&mut command);
-    command
-        .spawn()
+    spawn_detached(&mut command)
         .map(|_| ())
         .map_err(|error| boundary_error(format!("Koru Agent could not start: {error}")))
 }
 
-#[cfg(windows)]
-fn detach(command: &mut std::process::Command) {
-    use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+/// Windows creation flags for the Agent: no console, a process group of its
+/// own, and out of the caller's job.
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+const ERROR_ACCESS_DENIED: i32 = 5;
+
+/// Start the Agent so that it outlives its caller.
+///
+/// **Out of the caller's job, where the job allows it.** Firefox on Windows
+/// runs a native host inside a job that is closed with the port, and a job's
+/// processes end with it: without `CREATE_BREAKAWAY_FROM_JOB`, closing the
+/// port would stop the Agent and the Store the helper started (TECHNICAL §10).
+/// A job that does not allow breakaway refuses the flag with
+/// `ERROR_ACCESS_DENIED`; the start is then made exactly as before, which is
+/// also what `koru-mcp` gets when its host's job is such a one.
+fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    spawn_with_breakaway(cfg!(windows), |flags| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(flags);
+        }
+        #[cfg(not(windows))]
+        let _ = flags;
+        command.spawn()
+    })
 }
 
-#[cfg(unix)]
-fn detach(_command: &mut std::process::Command) {}
+/// The tries, apart from the process start so the rule is testable on any
+/// platform: on Windows with breakaway first, and without it only when a job
+/// refused it; elsewhere one start with no flags.
+fn spawn_with_breakaway<T>(
+    windows: bool,
+    mut spawn: impl FnMut(u32) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let plain = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    if !windows {
+        return spawn(0);
+    }
+    match spawn(plain | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => spawn(plain),
+        other => other,
+    }
+}
 
 fn boundary_error(message: impl Into<String>) -> Error {
     Error::new(Code::StoreUnreachable, message.into())

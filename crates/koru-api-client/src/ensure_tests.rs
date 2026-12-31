@@ -138,3 +138,63 @@ fn a_deadline_already_passed_starts_nothing() {
     });
     assert!(answer.is_err());
 }
+
+// --- Starting the Agent out of the caller's job (web clipper PLAN, Increment
+// 12; TECHNICAL §10). The rule runs here on any platform with a fake start;
+// the real `CreateProcess` call is Windows-only and has never run.
+
+#[test]
+fn on_windows_the_agent_is_started_out_of_the_callers_job() {
+    let mut tried = Vec::new();
+    let started = spawn_with_breakaway(true, |flags| {
+        tried.push(flags);
+        Ok(())
+    });
+    assert!(started.is_ok());
+    assert_eq!(
+        tried,
+        [DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB]
+    );
+}
+
+#[test]
+fn a_job_that_refuses_breakaway_gets_the_start_it_had_before() {
+    let mut tried = Vec::new();
+    let started = spawn_with_breakaway(true, |flags| {
+        tried.push(flags);
+        if flags & CREATE_BREAKAWAY_FROM_JOB != 0 {
+            Err(std::io::Error::from_raw_os_error(ERROR_ACCESS_DENIED))
+        } else {
+            Ok(())
+        }
+    });
+    assert!(started.is_ok());
+    assert_eq!(
+        tried,
+        [
+            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
+            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+        ]
+    );
+}
+
+#[test]
+fn any_other_failure_is_not_tried_again() {
+    let mut tried = 0;
+    let started: std::io::Result<()> = spawn_with_breakaway(true, |_| {
+        tried += 1;
+        Err(std::io::ErrorKind::NotFound.into())
+    });
+    assert_eq!(started.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(tried, 1);
+}
+
+#[test]
+fn elsewhere_the_agent_is_started_once_with_no_flags() {
+    let mut tried = Vec::new();
+    let _ = spawn_with_breakaway(false, |flags| {
+        tried.push(flags);
+        Ok(())
+    });
+    assert_eq!(tried, [0]);
+}
