@@ -556,6 +556,70 @@ mod conversations {
             ]
         );
     }
+
+    /// TECHNICAL §20, third round, *An old request arriving late*, at the
+    /// helper (PLAN Increment 10): a new helper's lookup finds nothing, and a
+    /// `cancel` is answered `cancelled` without `final`, so the browser keeps
+    /// the record withdrawn. The old request is then let through; the next
+    /// `hello`, opened for an unrelated save, reports the clip found.
+    #[test]
+    fn an_old_request_arriving_late_is_cancelled_without_final_and_then_found() {
+        let k = koru(1);
+        let clip = uuid::Uuid::new_v4();
+        let out = k.talk(
+            retry_hello(clip, k.d(), HERE),
+            &[serde_json::json!({"type": "cancel", "clip_id": clip})],
+        );
+        match out.as_slice() {
+            [FromHelper::Ready(_), FromHelper::Cancelled(cancelled)] => {
+                assert_eq!(cancelled.clip_id, clip);
+                assert_eq!(cancelled.is_final, None, "no authority to say never (D22)");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!k.koru.holds(k.d(), doc(clip)));
+        // The request held from before arrives.
+        k.koru.publish(k.d(), doc(clip), None);
+        let hello = serde_json::json!({
+            "type": "hello", "protocol": 1, "extension_version": "0.1.0",
+            "browser": "chrome", "clip_id": uuid::Uuid::new_v4(), "recheck": [
+                {"clip_id": clip, "workspace_id": k.d().as_uuid(), "koru_store": HERE},
+            ]
+        });
+        let out = k.talk(hello, &[]);
+        let Some(FromHelper::Ready(ready)) = out.first() else {
+            panic!("{out:?}");
+        };
+        assert_eq!(ready.rechecked.len(), 1);
+        assert_eq!(ready.rechecked[0].answer, RecheckAnswer::Saved);
+        assert_eq!(
+            ready.rechecked[0].workspace.as_ref().map(|w| w.id),
+            Some(k.d().as_uuid())
+        );
+    }
+
+    /// TECHNICAL §20, fourth round, *No negative without authority*: from the
+    /// right Store, a clip that is not there is `absent` on every contact,
+    /// never `never` (P6 is not in slice 1, D22), so the browser never lets
+    /// the record go on it.
+    #[test]
+    fn a_clip_not_there_is_absent_on_every_contact_and_never_never() {
+        let k = koru(1);
+        let clip = uuid::Uuid::new_v4();
+        for _ in 0..5 {
+            let hello = serde_json::json!({
+                "type": "hello", "protocol": 1, "extension_version": "0.1.0",
+                "browser": "chrome", "clip_id": uuid::Uuid::new_v4(), "recheck": [
+                    {"clip_id": clip, "workspace_id": k.d().as_uuid(), "koru_store": HERE},
+                ]
+            });
+            let out = k.talk(hello, &[]);
+            let Some(FromHelper::Ready(ready)) = out.first() else {
+                panic!("{out:?}");
+            };
+            assert_eq!(ready.rechecked[0].answer, RecheckAnswer::Absent);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- the cost
