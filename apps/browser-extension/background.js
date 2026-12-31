@@ -221,6 +221,9 @@ function changed() {
 }
 
 chrome.runtime.onConnect.addListener((port) => {
+  // The confirmation holds this port while it says Saving…, so that it can
+  // close if this background stops (page/confirmation.js). Nothing is sent on it.
+  if (port.name === 'koru-confirmation') return;
   if (port.name !== 'koru-panel' || port.sender?.id !== chrome.runtime.id) return;
   const mine = new PanelSession(deps, (message) => {
     try {
@@ -284,6 +287,10 @@ chrome.contextMenus.onClicked.addListener((info) => {
  */
 function onAction(message, sender) {
   if (sender.id !== chrome.runtime.id || !sender.tab || sender.tab.id === undefined) return;
+  // `koru-clip-stopped`, from a confirmation whose background stopped while it
+  // said Saving…, needs no answer: it has started this background, whose
+  // `recover` (below) has already found the page.
+  if (message?.type === 'koru-clip-stopped') return;
   if (message?.type !== 'koru-clip-action' || !isClipId(message.clip_id)) return;
   const tabId = sender.tab.id;
   if (message.action === 'cancel') {

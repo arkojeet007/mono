@@ -18,6 +18,12 @@
 //   (src/act.mjs), and only a press the browser marks as the person's counts.
 // - A settled view goes away by itself after a few seconds, never while the
 //   pointer is over it or focus is in it.
+// - While it says Saving…, it holds a port to the background doing the save.
+//   If that background stops, the port drops and nothing will change these
+//   words again: the confirmation closes, and a word to the extension starts
+//   a new background, which finds the page kept and shows it through the
+//   needs-you mark and the panel (src/unsettled.mjs, `recover`). A settled
+//   view lets the port go, so a later drop changes nothing.
 //
 // It holds no words of its own: every word comes in the view.
 
@@ -132,6 +138,42 @@ var koruConfirmation =
         var focused = false;
         var settled = false;
         var busy = false;
+        var port = null;
+
+        // The port held while the view says Saving… (above).
+        function hold() {
+          if (port) return;
+          var mine;
+          try {
+            mine = chrome.runtime.connect({ name: 'koru-confirmation' });
+          } catch (e) {
+            return; // The extension was updated or removed since this page was shown.
+          }
+          port = mine;
+          mine.onDisconnect.addListener(function () {
+            if (port !== mine) return;
+            port = null;
+            if (settled || !host || !host.isConnected) return;
+            hide();
+            try {
+              var sent = chrome.runtime.sendMessage({ type: 'koru-clip-stopped' });
+              if (sent && typeof sent.catch === 'function') sent.catch(function () {});
+            } catch (e) {
+              // No extension to start: nothing more to do.
+            }
+          });
+        }
+
+        function release() {
+          var mine = port;
+          port = null;
+          if (!mine) return;
+          try {
+            mine.disconnect();
+          } catch (e) {
+            // Already gone.
+          }
+        }
 
         // Ask the background to act on the clip. Only the person's own press:
         // a page's script cannot make one the browser marks as trusted.
@@ -197,6 +239,7 @@ var koruConfirmation =
 
         function hide() {
           clearTimeout(timer);
+          release();
           if (host && host.isConnected) host.remove();
         }
 
@@ -251,6 +294,8 @@ var koruConfirmation =
           clearTimeout(timer);
           clearTimeout(pending);
           settled = view.settled === true;
+          if (settled) release();
+          else hold();
           if (fresh) {
             // A live region is announced when its content changes, so it goes
             // into the page empty and is filled a moment later.

@@ -1180,6 +1180,9 @@ describe('the three causes reach the panel’s question, and nothing is sent bef
     await recover(deps);
     assert.equal((await store.get(CLIP)).state, 'waiting');
     assert.equal(helper.ports.length, 0, 'no port at the restart');
+    // The confirmation closed when the old background's port dropped
+    // (confirmation.test.mjs); the page shows through the mark and the panel.
+    assert.equal(needsYouCount(await store.list()), 1, 'the needs-you mark');
 
     const { session, last } = openPanel(deps);
     await session.open();
