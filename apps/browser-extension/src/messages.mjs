@@ -195,7 +195,10 @@ const FROM_HELPER = {
     if (!isString(m.koru_store)) return 'koru_store';
     if (m.state === 'ready') {
       if (!isWorkspace(m.workspace)) return 'workspace';
-      if (!isCount(m.settled_for_ms)) return 'settled_for_ms';
+      // Present when Koru chose the workspace; absent when `hello` named it,
+      // on a try of a clip whose destination was fixed before (D14). A first
+      // save's `ready` without it fixes no destination: the panel asks.
+      if (!optional(m.settled_for_ms, isCount)) return 'settled_for_ms';
     }
     if (!optional(m.rechecked, (r) => Array.isArray(r) && r.every(checkRechecked))) {
       return 'rechecked';

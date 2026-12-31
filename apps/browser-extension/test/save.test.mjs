@@ -206,6 +206,11 @@ describe('the destination (D14, TECHNICAL §6)', () => {
     assert.equal(destinationFromReady(ready(0), timing()), null);
   });
 
+  test('no `settled_for_ms` (a `ready` to a hello that named its workspace, vector H15): none', () => {
+    const { settled_for_ms: _, ...named } = READY;
+    assert.equal(destinationFromReady(named, timing()), null);
+  });
+
   test('the larger of the two measures counts', () => {
     // The clock was moved forward: the wall measure is larger, and asks.
     assert.equal(destinationFromReady(ready(5_000), timing({ now: 1_006_000 })), null);

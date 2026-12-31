@@ -551,6 +551,23 @@
         "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
         "code": "busy"
       }
+    },
+    {
+      "case": "H15",
+      "valid": true,
+      "why": "Ready to a try that named the clip's workspace: it is given back, and there is no `settled_for_ms`, since the destination was fixed before and Koru chose nothing now (D14).",
+      "json": {
+        "type": "ready",
+        "protocol": 1,
+        "koru_version": "0.0.0-dev",
+        "state": "ready",
+        "koru_store": "store-6f6f6f6f6f6f6f6f",
+        "workspace": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "name": "Reading"
+        },
+        "rechecked": []
+      }
     }
   ]
 }
