@@ -201,7 +201,8 @@ impl<'a, F: Facts + ?Sized> Lookup<'a, F> {
         read
     }
 
-    fn locate(&self, id: DocumentId) -> Result<Option<WorkspaceId>, NotAFact> {
+    /// F1, within the contact's budget.
+    pub fn locate(&self, id: DocumentId) -> Result<Option<WorkspaceId>, NotAFact> {
         self.in_time()?;
         self.locates.set(self.locates.get() + 1);
         let located = self.facts.locate(id)?;

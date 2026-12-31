@@ -74,8 +74,9 @@ fn the_first_clip_and_web_clips_are_sent_as_one_call() {
         assert!(released < 20, "the publication never answered");
     };
     worker.join().unwrap();
-    // `imports_together`, `D`'s list, the import.
-    assert_eq!(released, 3, "answered before the Store did");
+    // `imports_together`, `D`'s list, the catalog for generation 0, the
+    // import.
+    assert_eq!(released, 4, "answered before the Store did");
     assert_eq!(
         outcome,
         Outcome::Saved {
@@ -384,21 +385,5 @@ fn an_unreadable_destination_list_sends_nothing() {
             cause: None
         }
     );
-    assert_eq!(store.sends(), 0);
-}
-
-/// Generation 0 in Trash: nothing is sent until the generation search
-/// (Increment 5) can step past it.
-#[test]
-fn web_clips_in_trash_sends_nothing_in_this_increment() {
-    let (store, workspace) = one_workspace();
-    {
-        let mut state = store.state.borrow_mut();
-        state.publish(workspace, web_clips_document_id(workspace, 0), None);
-        state
-            .list(workspace)
-            .trash(web_clips_document_id(workspace, 0));
-    }
-    assert_eq!(publish_into(&store, workspace, &a_capture()), unconfirmed());
     assert_eq!(store.sends(), 0);
 }

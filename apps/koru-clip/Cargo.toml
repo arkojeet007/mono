@@ -37,3 +37,9 @@ koru-agent = { path = "../koru-agent" }
 # Only to write a system document's purge event in the helper's Koru fake.
 loro.workspace = true
 tempfile.workspace = true
+# Only to serve a real Store over its own routes to the helper's client in
+# tests (`served_store`): the Store, its routes, and a runtime to serve them.
+axum.workspace = true
+koru-store-api = { path = "../../crates/koru-store-api" }
+koru-store-sqlite = { path = "../../crates/koru-store-sqlite" }
+tokio.workspace = true

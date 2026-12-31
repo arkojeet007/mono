@@ -266,3 +266,44 @@ fn item_18_against_the_running_store() {
     assert_eq!(run.holds(d, purged_id), Held::No);
     println!("ITEM18 done");
 }
+
+/// **S2 by hand, the step the window's pointer takes** (PLAN Increment 5):
+/// put a root's Web clips in Trash with the Store's own
+/// `trash_document_entry`, the function behind a window's *Move to trash*
+/// once the list change reaches the Store. **Only with the stack stopped**:
+/// it opens the root's Store files directly. Run as
+/// `KORU_ROOT=<root> cargo test -p koru-clip trash_web_clips -- --ignored --nocapture`,
+/// then start the root again. Ignored in every ordinary run.
+#[test]
+#[ignore = "opens a stopped root's Store; run by hand for S2"]
+fn trash_web_clips_in_a_stopped_root() {
+    use koru_store_core::Timestamp;
+    use koru_store_core::service::Store;
+    use koru_store_sqlite::{SqliteBackend, SqliteCatalog};
+
+    let store_dir = isolated_root().join("store");
+    let catalog = store_dir.join("catalog.db");
+    assert!(catalog.exists(), "no Store at {}", store_dir.display());
+    let mut store = Store::open(
+        SqliteCatalog::open(&catalog).unwrap(),
+        SqliteBackend::new(&store_dir),
+    )
+    .unwrap();
+    let workspaces = store.workspaces().unwrap();
+    assert_eq!(workspaces.len(), 1, "one workspace expected");
+    let workspace = workspaces[0].id;
+    let web_clips = koru_store_core::ids::DocumentId::from_uuid(
+        web_clips_document_id(WorkspaceId::from_uuid(workspace.as_uuid()), 0).as_uuid(),
+    );
+    store
+        .trash_document_entry(workspace, web_clips, Timestamp::now(), None)
+        .unwrap();
+    let listed = store
+        .documents(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.id == web_clips)
+        .expect("Web clips listed");
+    assert!(listed.trashed_at.is_some());
+    println!("S2 TRASH {} in {}", web_clips.to_storage(), workspace.to_storage());
+}

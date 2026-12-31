@@ -21,6 +21,8 @@ mod root;
 #[cfg(test)]
 mod running_store;
 mod serve;
+#[cfg(test)]
+mod served_store;
 mod store;
 
 use std::process::ExitCode;

@@ -6233,6 +6233,7 @@ dependencies = [
 name = "koru-clip"
 version = "0.0.3"
 dependencies = [
+ "axum",
  "koru-agent",
  "koru-agent-wire",
  "koru-api-client",
@@ -6244,13 +6245,16 @@ dependencies = [
  "koru-i18n",
  "koru-ipc",
  "koru-log",
+ "koru-store-api",
  "koru-store-client",
  "koru-store-core",
+ "koru-store-sqlite",
  "koru-store-wire",
  "koru-system-locale",
  "loro",
  "serde_json",
  "tempfile",
+ "tokio",
  "tracing",
  "uuid",
 ]

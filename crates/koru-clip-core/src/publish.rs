@@ -8,12 +8,13 @@
 //! answers `document_exists` and writes nothing, D43) only in that mode. So
 //! the port has one import, and it always sends `together`.
 //!
-//! **Slice 1** publishes into generation 0 (the generation search is
-//! Increment 5). Whether Web clips is listed comes from the destination's
-//! list, read through a verified read, never the projection. When the Store
-//! answers that the clip's id exists, the read-back follows the one lookup
-//! rule ([`crate::lookup`]): unless a list holds the clip, the answer is
-//! `unconfirmed`, never **Saved** (D42).
+//! **Which Web clips** is [`generation`]: the lowest generation that is in
+//! Trash, removed for good, located in another workspace, or once held by
+//! this list and no longer is, **none of these** (TECHNICAL §7, D34). Its
+//! facts are the lookup rule's, read through verified reads, never the
+//! projection. When the Store answers that the clip's id exists, the
+//! read-back follows the same rule ([`crate::lookup`]): unless a list holds
+//! the clip, the answer is `unconfirmed`, never **Saved** (D42).
 
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,7 @@ use koru_core::ids::{DocumentId, WorkspaceId, web_clips_document_id};
 
 use crate::assembly::Capture;
 use crate::contract::{Cause, Code};
-use crate::lookup::{Destination, Facts, Held, Lookup, Row};
+use crate::lookup::{Destination, Facts, Held, HeldBefore, Lookup, NotAFact, Row};
 use crate::page::{self, Clip, PAGE_KIND, Page};
 
 /// The capability a Store offers when it honours `together`. A Store without
@@ -100,14 +101,79 @@ impl Outcome {
     }
 }
 
-/// Build and publish one clip into `workspace`'s Web clips, generation 0.
+/// The Web clips generation a clip goes under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Generation {
+    /// Listed by the destination's list and not in Trash: the clip goes
+    /// alone under it.
+    Listed(u64),
+    /// Nowhere yet: created with the clip, in the same request.
+    New(u64),
+    /// The list's history is unknown (D43): whether this workspace once
+    /// held the generation cannot be told, so nothing is sent and the save
+    /// is unconfirmed.
+    Unclear(u64),
+}
+
+/// **The generation search** (TECHNICAL §7): from 0 up, the first
+/// generation of `workspace`'s Web clips that is none of these, which is
+/// stepped past:
+///
+/// - in Trash, by its own stamp or any ancestor's, across both entries of a
+///   duplicated page (D45);
+/// - once held by this list and no longer (D34), whether or not its new home
+///   is known here;
+/// - removed for good (a purge event in this workspace);
+/// - located in another workspace (moved there; a move keeps the id).
+///
+/// A generation located in **this** workspace that the list read does not
+/// hold is not stepped past: the list may be older than a concurrent save
+/// that created it, and D36 wants that save's Web clips used.
+///
+/// **No ceiling.** Each step past is one derived id and the facts of a list
+/// already read; the catalog is asked only about a generation the list says
+/// nothing about, so normally once. A read that is not a fact is
+/// [`NotAFact`], and nothing is sent.
+pub fn generation<F: Facts + ?Sized>(
+    lists: &Lookup<'_, F>,
+    workspace: WorkspaceId,
+) -> Result<Generation, NotAFact> {
+    let list = lists.list(workspace)?;
+    for generation in 0u64.. {
+        let id = web_clips_document_id(workspace, generation);
+        match list.held(id) {
+            Held::Yes { in_trash: false } => return Ok(Generation::Listed(generation)),
+            Held::Yes { in_trash: true } => continue,
+            Held::No => {}
+        }
+        let history = list.held_before(id);
+        if history == HeldBefore::Yes || list.purged(id) {
+            continue;
+        }
+        match lists.locate(id)? {
+            Some(elsewhere) if elsewhere != workspace => continue,
+            _ if history == HeldBefore::Unknown => return Ok(Generation::Unclear(generation)),
+            // Located here though the list read for this contact does not
+            // hold it: a concurrent save listed it since (D36), or a first
+            // write was interrupted (S8). The pair is sent, and the Store,
+            // which checks the list under its lock, decides: satisfied,
+            // finished, or refused whole and read back.
+            _ => return Ok(Generation::New(generation)),
+        }
+    }
+    unreachable!("a list holds finitely many ids")
+}
+
+/// Build and publish one clip into `workspace`'s Web clips, the generation
+/// [`generation`] finds.
 ///
 /// - **Web clips is listed:** the clip alone, under it, at index 0 (the
 ///   newest first). Web clips is not sent, created or touched.
 /// - **It is not:** Web clips at the end of the top level (R7) and the clip
 ///   under it, in one request, so neither is listed without the other (P2).
-/// - **It is in Trash:** nothing is sent and the answer is `unconfirmed`;
-///   stepping to the next generation is Increment 5.
+///   A concurrent save that listed it first leaves it satisfied, and the
+///   clip is stored under it (D36).
+/// - **Whose it is cannot be told:** nothing is sent; `unconfirmed`.
 ///
 /// `lists` is the contact's lookup, so a list read at `hello` is not read
 /// again. The read-back reads afresh, from `facts`.
@@ -131,19 +197,23 @@ pub fn publish<F: Facts + ?Sized>(
             cause: Some(Cause::Store),
         };
     };
-    let web_clips_id = web_clips_document_id(workspace, 0);
-    let Ok(list) = lists.list(workspace) else {
-        return Outcome::failed(Code::KoruUnavailable);
-    };
-    let entries = match list.held(web_clips_id) {
-        Held::Yes { in_trash: false } => vec![clip_entry(&clip, web_clips_id)],
-        Held::No => {
-            let Ok(web_clips) = page::web_clips(workspace, 0, web_clips_title) else {
+    let entries = match generation(lists, workspace) {
+        Err(NotAFact) => return Outcome::failed(Code::KoruUnavailable),
+        Ok(Generation::Unclear(_)) => return Outcome::failed(Code::Unconfirmed),
+        Ok(Generation::Listed(generation)) => {
+            vec![clip_entry(
+                &clip,
+                web_clips_document_id(workspace, generation),
+            )]
+        }
+        Ok(Generation::New(generation)) => {
+            let Ok(web_clips) = page::web_clips(workspace, generation, web_clips_title) else {
                 return Outcome::Failed {
                     code: Code::WriteFailed,
                     cause: Some(Cause::Store),
                 };
             };
+            let parent = web_clips.id;
             vec![
                 Entry {
                     page: web_clips,
@@ -151,10 +221,9 @@ pub fn publish<F: Facts + ?Sized>(
                     parent: None,
                     index: None,
                 },
-                clip_entry(&clip, web_clips_id),
+                clip_entry(&clip, parent),
             ]
         }
-        Held::Yes { in_trash: true } => return Outcome::failed(Code::Unconfirmed),
     };
     let sent = entries.len();
     match store.import_together(workspace, entries, Instant::now() + STORE_CALL) {

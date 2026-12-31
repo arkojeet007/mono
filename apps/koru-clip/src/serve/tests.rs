@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+mod saves;
+
 fn framed(messages: &[serde_json::Value]) -> Vec<u8> {
     messages
         .iter()
