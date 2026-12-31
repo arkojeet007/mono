@@ -353,6 +353,12 @@ pub const VARS: &[EnvVar] = &[
         "With KORU_CLIP_REGISTER=1, the browser registration is written into this folder's `NativeMessagingHosts` and into no other browser's folder, so a test Chrome started on that folder reaches the helper and the person's own browsers are never written to. Ignored without KORU_CLIP_REGISTER. macOS and Linux only: on Windows, where Chrome and Edge read the registration from the registry, setting it writes nothing at all.",
         "koru.exe, koru-agent (browser registration)",
     ),
+    value_var(
+        name::KORU_DEBUG_CUT_IMPORT,
+        "a file path",
+        "Debug builds only: when this file exists, the Store's batch import removes it and stops the process after the pages' bodies are written and before the workspace's list is committed, as a crash there would. One cut a file, so a restarted Store goes on normally. For trying the web clipper's publication against a running Store (web clipper TECHNICAL §19 item 18). A release build ignores it.",
+        "koru-api-gateway, koru-store-server",
+    ),
     switch_var(
         name::KORU_GOOGLE_DEBUG,
         "Google Docs import OAuth, Picker, keychain and export stages — ids, counts and error codes, never a token or document text.",
@@ -1089,6 +1095,7 @@ pub mod name {
     pub const KORU_CLIP_DEBUG: &str = "KORU_CLIP_DEBUG";
     pub const KORU_CLIP_REGISTER: &str = "KORU_CLIP_REGISTER";
     pub const KORU_CLIP_REGISTER_INTO: &str = "KORU_CLIP_REGISTER_INTO";
+    pub const KORU_DEBUG_CUT_IMPORT: &str = "KORU_DEBUG_CUT_IMPORT";
     pub const KORU_GOOGLE_DEBUG: &str = "KORU_GOOGLE_DEBUG";
     pub const KORU_GOOGLE_DOCS_CLIENT_ID: &str = "KORU_GOOGLE_DOCS_CLIENT_ID";
     pub const KORU_GOOGLE_DOCS_CLIENT_SECRET: &str = "KORU_GOOGLE_DOCS_CLIENT_SECRET";

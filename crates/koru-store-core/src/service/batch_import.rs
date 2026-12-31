@@ -276,6 +276,12 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             return Ok((outcomes, drained(open)));
         }
 
+        // Debug builds only: a cut between the bodies and the list's commit,
+        // for trying the publication against a running Store (web clipper
+        // TECHNICAL §19 item 18).
+        #[cfg(debug_assertions)]
+        cut_here();
+
         let delta = match open.manifest.export_updates_since(&before) {
             Ok(delta) => delta,
             Err(error) => {
@@ -582,5 +588,20 @@ fn put_back<W: WorkspaceRepo + DocumentIndex>(
                 }
             }
         }
+    }
+}
+
+/// **Debug builds only.** If the file `KORU_DEBUG_CUT_IMPORT` names exists,
+/// remove it and stop the process here, after the bodies are written and
+/// before the list is committed, as a crash there would. Removing the file
+/// first makes it one cut a file: the restarted Store goes on normally.
+#[cfg(debug_assertions)]
+fn cut_here() {
+    let Some(path) = std::env::var_os(koru_env::name::KORU_DEBUG_CUT_IMPORT) else {
+        return;
+    };
+    if std::fs::remove_file(&path).is_ok() {
+        tracing::warn!("KORU_DEBUG_CUT_IMPORT: stopping between the bodies and the list commit");
+        std::process::abort();
     }
 }

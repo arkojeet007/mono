@@ -149,6 +149,31 @@ pub struct ManifestHistory {
     complete: bool,
 }
 
+/// Every id a purge event in one system document names: the keys of its
+/// `pages.purged` map. A document with no such map names none.
+///
+/// One reading for the Store's batch import (row S5) and the web clipper's
+/// lookup (F4), so the two cannot disagree about what a removal for good is.
+pub fn purge_events_in(system_snapshot: &[u8]) -> Result<std::collections::HashSet<DocumentId>> {
+    let doc = LoroDoc::new();
+    doc.import(system_snapshot)
+        .map_err(|_| Error::bare(Code::CorruptState))?;
+    let mut purged = std::collections::HashSet::new();
+    let Some(loro::ValueOrContainer::Container(container)) = doc.get_map("pages").get("purged")
+    else {
+        return Ok(purged);
+    };
+    let map = container
+        .into_map()
+        .map_err(|_| Error::bare(Code::CorruptState))?;
+    for key in map.keys() {
+        if let Some(id) = DocumentId::parse(&key) {
+            purged.insert(id);
+        }
+    }
+    Ok(purged)
+}
+
 impl ManifestHistory {
     /// Whether the list this was read from once held `id`. Says nothing
     /// about whether it holds it now; ask [`Manifest::contains`] for that.

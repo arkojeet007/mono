@@ -44,21 +44,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 Err(error) if error.code() == Code::DocumentNotFound => continue,
                 Err(error) => return Err(error),
             };
-            let doc = LoroDoc::new();
-            doc.import(&snapshot)
-                .map_err(|_| Error::bare(Code::CorruptState))?;
-            let Some(ValueOrContainer::Container(container)) = doc.get_map("pages").get("purged")
-            else {
-                continue;
-            };
-            let map = container
-                .into_map()
-                .map_err(|_| Error::bare(Code::CorruptState))?;
-            for key in map.keys() {
-                if let Some(id) = DocumentId::parse(&key) {
-                    purged.insert(id);
-                }
-            }
+            purged.extend(crate::manifest::purge_events_in(&snapshot)?);
         }
         Ok(purged)
     }

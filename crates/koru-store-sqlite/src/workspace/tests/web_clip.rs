@@ -17,6 +17,7 @@ use koru_store_core::{
 };
 use std::rc::Rc;
 
+mod cost;
 mod durable_point;
 mod history;
 mod leftovers;
