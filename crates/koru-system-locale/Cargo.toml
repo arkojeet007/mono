@@ -1,0 +1,33 @@
+[package]
+rust-version.workspace = true
+name = "koru-system-locale"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "What language the machine is set to. No window, no event loop."
+
+# **Nothing on Linux, one platform call elsewhere.** A helper started on every
+# web clip links this to name its page in the person's language (D33), so it
+# may not carry the windowing library `koru-window` links; that is why it is
+# not a module there any more.
+[dependencies]
+
+# `GetUserDefaultLocaleName`: the *user's* locale, already BCP 47. The
+# workspace's own entry is not used because it switches on every feature the
+# Agent and the updater need; this is the one feature this call is in.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Globalization"] }
+
+# `NSLocale.preferredLanguages` — what language this Mac is set to. A Finder
+# launch has no `$LANG` to read, so before this the POSIX arm answered `None`
+# on every Mac. `NSArray` because the answer is a list, `NSString` to read its
+# first entry (ADR-175). Already in the graph through `koru-window`'s AppKit
+# calls, so this names a version rather than adding one.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSLocale",
+    "NSArray",
+    "NSString",
+] }

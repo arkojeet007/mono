@@ -24,6 +24,10 @@ koru-voice-consent = { path = "../koru-voice-consent" }
 # a dependency test in `koru-settings` holds that the authority stays free of
 # every window dependency in the other direction.
 koru-settings = { path = "../koru-settings" }
+# What language the machine is set to, re-exported as `system_locale`. It moved
+# into a crate of its own so a helper that needs the language and no window
+# does not link this one (D33).
+koru-system-locale = { path = "../koru-system-locale" }
 winit.workspace = true
 # The accessibility schema — roles, actions, a `TreeUpdate`. Pure data with
 # `uuid` as its only dependency, so `accessibility` compiles and is tested on
@@ -48,11 +52,11 @@ directories = "6"
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-# Three things winit cannot answer. `GetMonitorInfoW`: the monitor's *work
+# Two things winit cannot answer. `GetMonitorInfoW`: the monitor's *work
 # area*, which `MonitorHandle` does not expose and which `hairline` needs to
-# know when a window's edge is against the screen's. The registry, for
-# cold-start light/dark before any window exists. And the user's locale, asked
-# on the same cold-start path and for the same reason.
+# know when a window's edge is against the screen's. And the registry, for
+# cold-start light/dark before any window exists. (The user's locale, the
+# third, is asked by `koru-system-locale` now.)
 [target.'cfg(windows)'.dependencies]
 # The winit adapter, which on Windows subclasses the HWND and answers
 # `WM_GETOBJECT` with a UIA provider. Windows-only on purpose: the maintainers scoped
@@ -63,7 +67,6 @@ serde_json = { workspace = true }
 accesskit_winit.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
-    "Win32_Globalization",
     "Win32_System_Registry",
     "Win32_Graphics_Gdi",
     # `DWMWA_TRANSITIONS_FORCEDISABLED`: a panel summoned by a keystroke is
@@ -103,12 +106,6 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSUserDefaults",
     "NSString",
-    # `NSLocale.preferredLanguages` — what language this Mac is set to, read on
-    # the same cold-start path as the appearance above. A Finder launch has no
-    # `$LANG` to read, so before this the POSIX arm answered `None` on every
-    # Mac. `NSArray` comes with it because the answer is a list (ADR-175).
-    "NSLocale",
-    "NSArray",
     # The Dock icon: the logo's bytes have to become an `NSData` to become an
     # `NSImage`. See `dock::set_dock_icon`.
     "NSData",

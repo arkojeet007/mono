@@ -7054,13 +7054,19 @@ pub enum Key {
     CloudPodsRenameFailed,
     /// Bots `…` menu item that opens the Cloud Bots subscription dashboard in the browser.
     BotsMenuManageCloudSubscription,
+
+    // ------ the page web clips are saved under. **Content, not a label**, as
+    // `DocUntitled` is: named once, in the language Koru is using when the
+    // first clip arrives, and from then on an ordinary page name the person
+    // may change. Never translated again and never read back as a key.
+    WebClipsPageName,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 5219] = [
+    pub const ALL: [Key; 5220] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -12280,6 +12286,7 @@ impl Key {
         Key::CloudPodsRenameUnavailable,
         Key::CloudPodsRenameFailed,
         Key::BotsMenuManageCloudSubscription,
+        Key::WebClipsPageName,
     ];
 }
 
@@ -31583,4 +31590,5 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::CloudPodsRenameUnavailable, en: "Renaming Pods isn’t supported by this server yet.", es: "Este servidor aún no admite cambiar el nombre de los Pods.", pt_br: "Este servidor ainda não permite renomear Pods.", de: "Das Umbenennen von Pods wird von diesem Server noch nicht unterstützt.", fr: "Le renommage des Pods n’est pas encore pris en charge par ce serveur.", ar: "لا يدعم هذا الخادم إعادة تسمية Pods بعد.", zh_hans: "当前服务器尚不支持重命名 Pod。", ja: "このサーバーはまだ Pod 名の変更に対応していません。" },
     Row { key: Key::CloudPodsRenameFailed, en: "Couldn’t rename this Pod. Try again.", es: "No se pudo cambiar el nombre de este Pod. Inténtalo de nuevo.", pt_br: "Não foi possível renomear este Pod. Tente novamente.", de: "Dieser Pod konnte nicht umbenannt werden. Versuche es erneut.", fr: "Impossible de renommer ce Pod. Réessayez.", ar: "تعذّرت إعادة تسمية هذا Pod. حاول مرة أخرى.", zh_hans: "无法重命名此 Pod，请重试。", ja: "この Pod の名前を変更できませんでした。もう一度お試しください。" },
     Row { key: Key::BotsMenuManageCloudSubscription, en: "Manage cloud subscription", es: "Gestionar suscripción en la nube", pt_br: "Gerenciar assinatura na nuvem", de: "Cloud-Abo verwalten", fr: "Gérer l’abonnement cloud", ar: "إدارة اشتراك السحابة", zh_hans: "管理云端订阅", ja: "クラウドサブスクリプションを管理" },
+    Row { key: Key::WebClipsPageName, en: "Web clips", es: "Recortes web", pt_br: "Recortes da web", de: "Webausschnitte", fr: "Extraits web", ar: "مقتطفات الويب", zh_hans: "网页剪藏", ja: "Web クリップ" },
 ];

@@ -8024,6 +8024,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "koru-system-locale"
+version = "0.0.3"
+dependencies = [
+ "objc2-foundation 0.3.2",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "koru-tagname"
 version = "0.0.3"
 dependencies = [
@@ -8289,6 +8297,7 @@ dependencies = [
  "koru-draw",
  "koru-env",
  "koru-settings",
+ "koru-system-locale",
  "koru-voice-consent",
  "libc",
  "objc2 0.6.4",
