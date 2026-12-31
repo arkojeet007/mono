@@ -350,7 +350,7 @@ pub const VARS: &[EnvVar] = &[
     value_var(
         name::KORU_CLIP_REGISTER_INTO,
         "a Chromium user-data folder (the one given to `--user-data-dir`)",
-        "With KORU_CLIP_REGISTER=1, the browser registration is written into this folder's `NativeMessagingHosts` and into no other browser's folder, so a test Chrome started on that folder reaches the helper and the person's own browsers are never written to. Ignored without KORU_CLIP_REGISTER.",
+        "With KORU_CLIP_REGISTER=1, the browser registration is written into this folder's `NativeMessagingHosts` and into no other browser's folder, so a test Chrome started on that folder reaches the helper and the person's own browsers are never written to. Ignored without KORU_CLIP_REGISTER. macOS and Linux only: on Windows, where Chrome and Edge read the registration from the registry, setting it writes nothing at all.",
         "koru.exe, koru-agent (browser registration)",
     ),
     switch_var(

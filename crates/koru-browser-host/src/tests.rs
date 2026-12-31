@@ -349,6 +349,24 @@ fn a_relative_into_writes_nothing_rather_than_the_persons_browsers() {
 }
 
 #[test]
+fn into_on_windows_writes_nothing_rather_than_the_persons_keys() {
+    let setup = Setup {
+        platform: Platform::Windows,
+        root: PathBuf::from("/c/Koru root"),
+        helper: PathBuf::from("/c/build/koru-clip.exe"),
+        home: None,
+        into: Some("/c/test chrome".into()),
+        ..mac("/unused")
+    };
+    let mut fake = Fake::with(&[
+        Location::Registry("Software\\Google\\Chrome".into()),
+        Location::Registry("Software\\Microsoft\\Edge".into()),
+    ]);
+    assert_eq!(register(&setup, &mut fake), Err(Skipped::IntoNotOnWindows));
+    assert!(fake.writes.is_empty());
+}
+
+#[test]
 fn into_is_ignored_without_the_flag() {
     let mut setup = mac("/tmp/root");
     setup.asked = false;

@@ -30,7 +30,8 @@
 //! [`restore`] puts it back when the Agent exits, **only if the pointer still
 //! holds what this root wrote**. With `KORU_CLIP_REGISTER_INTO=<folder>` as
 //! well, the one pointer written is `<folder>/NativeMessagingHosts/`, and no
-//! browser folder of the person's is touched.
+//! browser folder of the person's is touched. That is macOS and Linux only:
+//! on Windows the browsers read the registry, so there it writes nothing.
 //!
 //! A shipped build on its channel's own root registers the helper itself and
 //! keeps it registered; restoring is a development affordance only. In slice 1
@@ -227,6 +228,11 @@ pub enum Skipped {
     /// `KORU_CLIP_REGISTER_INTO` is not an absolute path. Nothing is written,
     /// rather than falling back to the person's own browsers.
     IntoInvalid,
+    /// `KORU_CLIP_REGISTER_INTO` on Windows, where Chrome and Edge read the
+    /// registration from the registry, never from the folder: the folder file
+    /// would reach nobody, and the keys are the person's own. Nothing is
+    /// written. The variable is for macOS and Linux.
+    IntoNotOnWindows,
 }
 
 impl Skipped {
@@ -236,11 +242,15 @@ impl Skipped {
             Self::NoAcceptedOrigins => "no_accepted_origins",
             Self::RootInvalid => "root_invalid",
             Self::IntoInvalid => "into_invalid",
+            Self::IntoNotOnWindows => "into_not_on_windows",
         }
     }
 
     pub fn is_failure(self) -> bool {
-        matches!(self, Self::RootInvalid | Self::IntoInvalid)
+        matches!(
+            self,
+            Self::RootInvalid | Self::IntoInvalid | Self::IntoNotOnWindows
+        )
     }
 }
 
@@ -333,6 +343,9 @@ fn entries_with(setup: &Setup, origins: &[&str]) -> Result<Entries, Skipped> {
         return Err(Skipped::RootInvalid);
     }
     let into = match (mode, &setup.into) {
+        (Mode::Asked, Some(_)) if setup.platform == Platform::Windows => {
+            return Err(Skipped::IntoNotOnWindows);
+        }
         (Mode::Asked, Some(into)) if !into.is_absolute() => return Err(Skipped::IntoInvalid),
         (Mode::Asked, Some(into)) => Some(into),
         _ => None,
