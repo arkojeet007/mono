@@ -12,6 +12,9 @@ use koru_draw::{
 use vello::{Scene, kurbo::Affine};
 
 pub const SIZE: f32 = 64.;
+/// Resting-to-hover size multiplier applied symmetrically around the bubble's
+/// center inside the fixed `SIZE × SIZE` transparent window.
+pub const HOVER_SCALE: f32 = 1.10;
 const BODY: Metric = Metric::new("Floating chat body", 48.);
 const BADGE: Metric = Metric::new("Floating chat count", 18.);
 // The 41px face has 28% corners. Keep the surrounding curves concentric.
@@ -52,14 +55,30 @@ pub struct Bubble {
     pub stale: bool,
     pub open: bool,
     pub hover: bool,
+    /// Optional `0.0..=1.0` animation progress for the hover scale transition.
+    /// `None` uses `1.0` when `hover` is true and `0.0` otherwise.
+    pub hover_progress: Option<f32>,
     pub rtl: bool,
 }
 
 impl Bubble {
-    // Only the inside edge of the accent moves. The native mask, avatar
-    // and hit target stay fixed when the pointer enters or Chats opens.
+    fn hover_t(&self) -> f32 {
+        self.hover_progress
+            .unwrap_or(if self.hover { 1. } else { 0. })
+            .clamp(0., 1.)
+    }
+
+    fn scale_for(t: f32) -> f32 {
+        1. + (HOVER_SCALE - 1.) * t.clamp(0., 1.)
+    }
+
+    // Ring thickness tracks `open` at rest and eases up alongside the hover grow.
     fn ring_width(&self, body: Rect) -> f32 {
-        let width = if self.hover || self.open { 2.5 } else { 2. };
+        let width = if self.open {
+            2.5
+        } else {
+            2. + 0.5 * self.hover_t()
+        };
         width * body.w / BODY.value
     }
 
@@ -138,13 +157,14 @@ impl Bubble {
         scene.pop_layer();
     }
 
-    pub fn shape(&self, viewport: (f32, f32)) -> Shape {
+    fn shape_at(&self, viewport: (f32, f32), t: f32) -> Shape {
         let (w, h) = viewport;
-        let scale = w.min(h) / SIZE;
-        let side = BODY.value * scale;
+        let factor = Self::scale_for(t);
+        let scale = w.min(h) / SIZE * factor;
+        let side = (BODY.value * scale).min(w).min(h);
         let body = Rect::new((w - side) * 0.5, (h - side) * 0.5, side, side);
-        let d = BADGE.value * scale;
-        let radius = RADIUS * scale;
+        let d = (BADGE.value * scale).min(w).min(h);
+        let radius = RADIUS * (side / BODY.value);
         let badge = if let Some(n) = &self.count {
             let width = ((n.chars().count() as f32 * 8. + 10.) * scale).clamp(d, w);
             Some(Rect::new(
@@ -176,6 +196,17 @@ impl Bubble {
             badge,
             radius,
         }
+    }
+
+    pub fn shape(&self, viewport: (f32, f32)) -> Shape {
+        self.shape_at(viewport, self.hover_t())
+    }
+
+    /// Hit-test outline using binary hover state (resting when unhovered,
+    /// full `HOVER_SCALE` while hovered) so pointer entry/exit never flickers
+    /// while the hover scale animation is in flight.
+    pub fn hit_shape(&self, viewport: (f32, f32)) -> Shape {
+        self.shape_at(viewport, if self.hover { 1. } else { 0. })
     }
 
     pub fn element(self, label: String) -> el::El {

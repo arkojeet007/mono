@@ -340,3 +340,46 @@ fn clicks_open_a_peer_drags_do_not_and_retired_actions_are_ignored() {
     assert!(b.snapshot.is_none() && b.painted.is_none() && b.listener.is_none());
     assert!(!b.hide());
 }
+
+#[test]
+fn hover_scale_animates_smoothly_honors_reduced_motion_and_avoids_edge_flicker() {
+    let t0 = Instant::now();
+    let mut anim = HoverScale::new(false);
+    assert!(!anim.animating(t0));
+    assert_eq!(anim.value(t0), 0.);
+
+    anim.set_hovered(true, t0);
+    assert!(anim.animating(t0));
+    let mid = anim.value(t0 + Duration::from_millis(55));
+    assert!(
+        mid > 0.5 && mid < 1.,
+        "expected ease-out midpoint, got {mid}"
+    );
+    let settled = t0 + HOVER_SCALE_DURATION;
+    assert!(!anim.animating(settled));
+    assert_eq!(anim.value(settled), 1.);
+
+    // Reduced motion jumps straight to the target without animating.
+    let mut instant = HoverScale::new(true);
+    instant.set_hovered(true, t0);
+    assert!(!instant.animating(t0));
+    assert_eq!(instant.value(t0), 1.);
+
+    // Hysteresis: entering requires the resting 48px body (x=8..56); once
+    // hovered, moving onto the expanded 10% rim (x=6.5) stays hovered until
+    // leaving the expanded bounds (x=5.0).
+    let mut b = Bubble::new(Scope {
+        owner: 1,
+        profile: uuid::Uuid::new_v4(),
+        workspace: koru_store_core::ids::WorkspaceId::new(),
+    });
+    b.hover_scale = HoverScale::new(true);
+    assert!(!b.mouse_move(6.5, 32.));
+    assert!(!b.icon.hover);
+    assert!(b.mouse_move(32., 32.));
+    assert!(b.icon.hover);
+    assert!(!b.mouse_move(6.5, 32.));
+    assert!(b.icon.hover);
+    assert!(b.mouse_move(5.0, 32.));
+    assert!(!b.icon.hover);
+}

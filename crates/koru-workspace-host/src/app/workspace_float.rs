@@ -920,6 +920,9 @@ impl<H: Host> App<H> {
         } else {
             None
         };
+        if released.is_some() {
+            self.enforce_bubble_topmost();
+        }
         self.sync_items(event_loop, pending, released);
         if self.panes.is_empty() || self.quitting {
             return;

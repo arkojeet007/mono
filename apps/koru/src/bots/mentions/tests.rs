@@ -9,6 +9,7 @@ fn listed(name: &str, home: WorkspaceId) -> Listed {
     Listed {
         id: BotId::mint(),
         name: name.to_owned(),
+        avatar: 0,
         paused: false,
         home,
         archived: false,
@@ -43,8 +44,14 @@ fn bot_mention_feed_excludes_itself_archived_other_workspaces_and_other_computer
         id: me.id,
         ..listed("Scout", home)
     };
-    let cfo = listed("CFO", home);
-    let legal = listed("Legal", home);
+    let cfo = Listed {
+        avatar: 5,
+        ..listed("CFO", home)
+    };
+    let legal = Listed {
+        avatar: 11,
+        ..listed("Legal", home)
+    };
     let archived = Listed {
         archived: true,
         ..listed("Retired", home)
@@ -81,6 +88,15 @@ fn bot_mention_feed_excludes_itself_archived_other_workspaces_and_other_computer
             .collect::<Vec<_>>(),
         vec![cfo.id.as_uuid().to_string(), legal.id.as_uuid().to_string()],
         "a choice carries the Bot's id, never only its name"
+    );
+    assert_eq!(
+        section
+            .choices
+            .iter()
+            .map(|choice| choice.face)
+            .collect::<Vec<_>>(),
+        vec![Some(5), Some(11)],
+        "each Bot mention row carries its avatar face"
     );
 }
 
@@ -141,7 +157,8 @@ fn bot_mention_feed_is_empty_when_the_setting_is_off() {
 #[test]
 fn bot_mention_listing_tells_this_computers_bots_from_another_computers() {
     let home = WorkspaceId::new();
-    let mine = bot(BotId::mint(), home, "CFO", false);
+    let mut mine = bot(BotId::mint(), home, "CFO", false);
+    mine.config.avatar = Some(9);
     let mut theirs = bot(BotId::mint(), home, "Laptop", true);
     theirs.owner_device = DeviceId::new();
     let mut archived = bot(BotId::mint(), home, "Retired", false);
@@ -149,6 +166,8 @@ fn bot_mention_listing_tells_this_computers_bots_from_another_computers() {
     let here = Some(mine.owner_device);
 
     assert_eq!(Listed::of(&mine, here).owner, None);
+    assert_eq!(Listed::of(&mine, here).avatar, 9);
+    assert_eq!(Listed::from(&RosterBot::from(mine.clone())).avatar, 9);
     assert_eq!(Listed::of(&theirs, here).owner, Some(theirs.owner_device));
     assert!(Listed::of(&theirs, here).paused);
     assert!(Listed::of(&archived, Some(archived.owner_device)).archived);

@@ -40,6 +40,66 @@ enum Choice {
     Room(uuid::Uuid),
 }
 const COLLECT: Duration = Duration::from_millis(400);
+const HOVER_SCALE_DURATION: Duration = Duration::from_millis(110);
+
+/// Smooth cubic ease-out transition (`0.0..=1.0`) driving the bubble's 10%
+/// hover grow/shrink, snapping immediately when the OS requests reduced motion.
+struct HoverScale {
+    reduced_motion: bool,
+    target: bool,
+    from: f32,
+    started: Option<Instant>,
+}
+
+impl HoverScale {
+    fn new(reduced_motion: bool) -> Self {
+        Self {
+            reduced_motion,
+            target: false,
+            from: 0.,
+            started: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.target = false;
+        self.from = 0.;
+        self.started = None;
+    }
+
+    fn set_hovered(&mut self, hovered: bool, now: Instant) {
+        if self.target == hovered {
+            return;
+        }
+        self.from = self.value(now);
+        self.target = hovered;
+        self.started = (!self.reduced_motion).then_some(now);
+    }
+
+    fn value(&self, now: Instant) -> f32 {
+        let goal = if self.target { 1. } else { 0. };
+        if self.reduced_motion {
+            return goal;
+        }
+        let Some(started) = self.started else {
+            return goal;
+        };
+        let elapsed = now.saturating_duration_since(started);
+        if elapsed >= HOVER_SCALE_DURATION {
+            return goal;
+        }
+        let raw = elapsed.as_secs_f32() / HOVER_SCALE_DURATION.as_secs_f32();
+        let eased = 1. - (1. - raw).powi(3);
+        self.from + (goal - self.from) * eased
+    }
+
+    fn animating(&self, now: Instant) -> bool {
+        !self.reduced_motion
+            && self
+                .started
+                .is_some_and(|s| now.saturating_duration_since(s) < HOVER_SCALE_DURATION)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Visibility {
@@ -79,6 +139,7 @@ pub(crate) struct Bubble {
     viewport: (f32, f32),
     icon: Icon,
     faces: koru_draw::face::FaceClock,
+    hover_scale: HoverScale,
     label: String,
     cache: el::TextCache,
     engine: TextEngine,
@@ -91,10 +152,9 @@ pub(crate) struct Bubble {
 
 impl Bubble {
     pub(crate) fn new(scope: Scope) -> Self {
+        let reduced_motion = koru_workspace_host::environment::reduced_motion().unwrap_or(false);
         let mut faces = koru_draw::face::FaceClock::new();
-        faces.set_reduced_motion(
-            koru_workspace_host::environment::reduced_motion().unwrap_or(false),
-        );
+        faces.set_reduced_motion(reduced_motion);
         let mut b = Self {
             scope,
             workspace: String::new(),
@@ -125,6 +185,7 @@ impl Bubble {
             viewport: (SIZE, SIZE),
             icon: Default::default(),
             faces,
+            hover_scale: HoverScale::new(reduced_motion),
             label: String::new(),
             cache: Default::default(),
             engine: TextEngine::new(),
@@ -234,6 +295,9 @@ impl Bubble {
         self.workspace_request = None;
         self.press = None;
         self.drag = false;
+        self.icon.hover = false;
+        self.icon.hover_progress = None;
+        self.hover_scale.reset();
         self.reply = None;
         self.problem = None;
         self.generation = self.generation.wrapping_add(1);
@@ -268,6 +332,9 @@ impl Bubble {
         self.workspace_request = None;
         self.press = None;
         self.drag = false;
+        self.icon.hover = false;
+        self.icon.hover_progress = None;
+        self.hover_scale.reset();
         self.snapshot = None;
         self.painted = None;
         self.reply = None;
@@ -858,7 +925,8 @@ impl View for Bubble {
         self.host = Some(host);
     }
     fn animating(&self) -> bool {
-        self.visible_after_restore() && self.faces.animating()
+        self.visible_after_restore()
+            && (self.faces.animating() || self.hover_scale.animating(Instant::now()))
     }
     fn background_deadline(&self) -> Option<Instant> {
         (!self.away).then_some(self.due)
@@ -973,7 +1041,7 @@ impl View for Bubble {
         }
         self.press = self
             .icon
-            .shape(self.viewport)
+            .hit_shape(self.viewport)
             .contains(x, y)
             .then_some((x, y));
         self.press.is_some()
@@ -984,9 +1052,14 @@ impl View for Bubble {
             self.drag = true;
             return true;
         }
-        let hover = self.icon.shape(self.viewport).contains(x, y);
+        let hover = self.icon.hit_shape(self.viewport).contains(x, y);
         let moved = self.icon.hover != hover;
-        self.icon.hover = hover;
+        if moved {
+            let now = Instant::now();
+            self.icon.hover = hover;
+            self.hover_scale.set_hovered(hover, now);
+            self.icon.hover_progress = Some(self.hover_scale.value(now));
+        }
         moved
     }
     fn mouse_up(&mut self, _: &mut WorkspaceDoc) -> bool {
@@ -1020,11 +1093,14 @@ impl View for Bubble {
         _: bool,
         _: (f32, f32),
     ) {
+        let now = Instant::now();
+        let hover_t = self.hover_scale.value(now);
+        self.icon.hover_progress = Some(hover_t);
         let mut icon = self.icon.clone();
         if let Some((face, _)) = icon.faces.first() {
-            icon.pose = self.faces.pose(*face, self.animating(), Instant::now());
+            icon.pose = self.faces.pose(*face, self.faces.animating(), now);
         } else if icon.room.is_some() {
-            icon.pose = self.faces.pose(0, self.animating(), Instant::now());
+            icon.pose = self.faces.pose(0, self.faces.animating(), now);
         }
         let tree = icon.element(self.label.clone());
         let bounds = koru_draw::geometry::Rect::new(0., 0., self.viewport.0, self.viewport.1);

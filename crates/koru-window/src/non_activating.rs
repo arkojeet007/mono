@@ -67,12 +67,42 @@ fn hwnd_of(window: &winit::window::Window) -> Option<*mut core::ffi::c_void> {
     }
 }
 
+/// Apply an updated extended style word and flush it through `SetWindowPos`.
+///
+/// Mutating `GWL_EXSTYLE` with `SetWindowLongPtrW` alone leaves cached window
+/// manager state stale and never places a window into the topmost Z-order band.
+/// When `WS_EX_TOPMOST` is set, reassert `HWND_TOPMOST` without activating.
+#[cfg(windows)]
+unsafe fn commit_ex_style(hwnd: *mut core::ffi::c_void, next_styles: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_EX_TOPMOST,
+    };
+
+    // SAFETY: caller guarantees `hwnd` is a live window on its creator thread.
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_styles);
+        let base_flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+        if next_styles & WS_EX_TOPMOST as isize != 0 {
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, base_flags);
+        } else {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                base_flags | SWP_NOZORDER,
+            );
+        }
+    }
+}
+
 /// Apply and verify the passive style on a host-created native window.
 #[cfg(windows)]
 pub fn apply(window: &winit::window::Window) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW};
 
     let Some(hwnd) = hwnd_of(window) else {
         return false;
@@ -84,7 +114,7 @@ pub fn apply(window: &winit::window::Window) -> bool {
         if is_passive_style(styles) {
             return true;
         }
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, passive_style(styles));
+        commit_ex_style(hwnd, passive_style(styles));
         is_passive_style(GetWindowLongPtrW(hwnd, GWL_EXSTYLE))
     }
 }
@@ -105,9 +135,7 @@ pub fn is_layered(window: &winit::window::Window) -> bool {
 /// window presented through `UpdateLayeredWindow` with per-pixel alpha.
 #[cfg(windows)]
 pub fn apply_layered(window: &winit::window::Window) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW};
 
     let Some(hwnd) = hwnd_of(window) else {
         return false;
@@ -119,9 +147,124 @@ pub fn apply_layered(window: &winit::window::Window) -> bool {
         if is_passive_layered_style(styles) {
             return true;
         }
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, passive_layered_style(styles));
+        commit_ex_style(hwnd, passive_layered_style(styles));
         is_passive_layered_style(GetWindowLongPtrW(hwnd, GWL_EXSTYLE))
     }
+}
+
+/// Pure decision shared by the topmost self-heal check and its unit tests.
+#[cfg(any(windows, test))]
+fn needs_topmost_reassert(has_topmost_style: bool, non_topmost_above: bool) -> bool {
+    !has_topmost_style || non_topmost_above
+}
+
+/// Bound on the `GW_HWNDPREV` walk when verifying a topmost window has not
+/// drifted below a normal window. Desktops with many background helper windows
+/// can place a demoted topmost HWND 100+ links below the foreground app.
+#[cfg(windows)]
+const MAX_TOPMOST_Z_WALK: usize = 256;
+
+#[cfg(windows)]
+unsafe fn is_below_non_topmost_hwnd(hwnd: *mut core::ffi::c_void) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GW_HWNDPREV, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowRect, IsIconic,
+        IsWindowVisible, WS_EX_TOPMOST,
+    };
+
+    // SAFETY: read-only Win32 queries on a live top-level HWND.
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return false;
+        }
+        let has_topmost = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST as isize != 0;
+        let mut non_topmost_above = false;
+        if has_topmost {
+            let mut cur = GetWindow(hwnd, GW_HWNDPREV);
+            let mut steps = 0;
+            while !cur.is_null() && steps < MAX_TOPMOST_Z_WALK {
+                steps += 1;
+                if IsWindowVisible(cur) != 0 && IsIconic(cur) == 0 {
+                    let ex = GetWindowLongPtrW(cur, GWL_EXSTYLE);
+                    if ex & WS_EX_TOPMOST as isize == 0 && !crate::reveal::is_cloaked(cur) {
+                        let mut rect = RECT {
+                            left: 0,
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                        };
+                        if GetWindowRect(cur, &mut rect) != 0
+                            && rect.right > rect.left
+                            && rect.bottom > rect.top
+                        {
+                            non_topmost_above = true;
+                            break;
+                        }
+                    }
+                }
+                cur = GetWindow(cur, GW_HWNDPREV);
+            }
+        }
+        needs_topmost_reassert(has_topmost, non_topmost_above)
+    }
+}
+
+/// True when a visible topmost window either lost `WS_EX_TOPMOST` or has been
+/// demoted in Windows' Z-order below a visible non-topmost window.
+///
+/// Read-only and zero-mutation when the window is already properly topmost.
+#[cfg(windows)]
+pub fn is_below_non_topmost(window: &winit::window::Window) -> bool {
+    let Some(hwnd) = hwnd_of(window) else {
+        return false;
+    };
+    // SAFETY: `hwnd` belongs to the live `window` on its creator thread.
+    unsafe { is_below_non_topmost_hwnd(hwnd) }
+}
+
+/// Place a passive window at the top of the topmost Z-order band without
+/// activating or moving it.
+///
+/// On Windows 11 a passive `WS_EX_TOPMOST | WS_EX_NOACTIVATE` window can be
+/// demoted below normal windows while keeping its `WS_EX_TOPMOST` style bit
+/// set. When a direct `HWND_TOPMOST` call leaves a non-topmost window above it,
+/// bounce through `HWND_NOTOPMOST` (with `SWP_NOREDRAW`) and back to
+/// `HWND_TOPMOST` so the window manager re-inserts it into the topmost band.
+#[cfg(windows)]
+pub fn raise_topmost(window: &winit::window::Window) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE,
+        SetWindowPos,
+    };
+
+    let Some(hwnd) = hwnd_of(window) else {
+        return false;
+    };
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    // SAFETY: `hwnd` belongs to this live window on its creator thread.
+    unsafe {
+        if SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags) == 0 {
+            return false;
+        }
+        if is_below_non_topmost_hwnd(hwnd) {
+            let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags | SWP_NOREDRAW);
+            return SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags) != 0;
+        }
+        true
+    }
+}
+
+/// Keep a visible passive topmost window above all normal windows without
+/// stealing focus, standing down while another app owns fullscreen/presentation
+/// mode or the desktop is locked.
+///
+/// Returns `true` only when Z-order actually had to be restored.
+#[cfg(windows)]
+pub fn ensure_topmost(window: &winit::window::Window) -> bool {
+    if crate::reveal::is_fullscreen_or_away() || !is_below_non_topmost(window) {
+        return false;
+    }
+    raise_topmost(window)
 }
 
 #[cfg(not(windows))]
@@ -136,6 +279,21 @@ pub fn is_layered(_window: &winit::window::Window) -> bool {
 
 #[cfg(not(windows))]
 pub fn apply_layered(_window: &winit::window::Window) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn is_below_non_topmost(_window: &winit::window::Window) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn raise_topmost(_window: &winit::window::Window) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn ensure_topmost(_window: &winit::window::Window) -> bool {
     false
 }
 
@@ -176,5 +334,13 @@ mod tests {
     fn passive_never_allows_a_later_focus_request() {
         assert!(WindowActivation::Focused.allows_focus());
         assert!(!WindowActivation::Passive.allows_focus());
+    }
+
+    #[test]
+    fn topmost_reassert_fires_when_bit_is_missing_or_demoted_below_normal_window() {
+        assert!(!needs_topmost_reassert(true, false));
+        assert!(needs_topmost_reassert(false, false));
+        assert!(needs_topmost_reassert(true, true));
+        assert!(needs_topmost_reassert(false, true));
     }
 }

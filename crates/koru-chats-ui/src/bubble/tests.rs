@@ -32,7 +32,7 @@ fn workspace_tiles_fit_inside_the_same_ring_and_mirror_in_rtl() {
 }
 
 #[test]
-fn accent_grows_inward_without_moving_the_face_or_badge() {
+fn open_grows_ring_inward_and_hover_scales_ten_percent_inside_the_canvas() {
     for scale in [1., 1.25, 1.5, 1.75, 2.] {
         let size = (SIZE * scale, SIZE * scale);
         let mut bubble = Bubble {
@@ -40,18 +40,46 @@ fn accent_grows_inward_without_moving_the_face_or_badge() {
             faces: [(3, "Groky".into())].into(),
             ..Default::default()
         };
-        let shape = bubble.shape(size);
-        let face = bubble.face_bounds(shape.body);
-        assert_eq!(face.centre(), shape.body.centre());
+        let rest = bubble.shape(size);
+        let face = bubble.face_bounds(rest.body);
+        assert_eq!(face.centre(), rest.body.centre());
         assert_eq!(face.w, 41. * scale);
-        for (hover, open, width) in [(false, false, 2.), (true, false, 2.5), (false, true, 2.5)] {
-            bubble.hover = hover;
-            bubble.open = open;
-            assert_eq!(bubble.shape(size), shape);
-            let ring = bubble.ring_width(shape.body);
-            assert_eq!(ring, width * scale);
-            assert!(inset(shape.body, ring).x < face.x);
-        }
+
+        // Opening the companion keeps the resting outline and thickens the ring inward.
+        bubble.open = true;
+        assert_eq!(bubble.shape(size), rest);
+        let open_ring = bubble.ring_width(rest.body);
+        assert_eq!(open_ring, 2.5 * scale);
+        assert!(inset(rest.body, open_ring).x < face.x);
+
+        // Hovering grows the bubble symmetrically by 10% while keeping body & badge
+        // strictly inside the fixed `SIZE × SIZE` layered canvas.
+        bubble.open = false;
+        bubble.hover = true;
+        let hovered = bubble.shape(size);
+        assert!((hovered.body.w - rest.body.w * HOVER_SCALE).abs() < 1e-3);
+        assert!((hovered.body.h - rest.body.h * HOVER_SCALE).abs() < 1e-3);
+        assert!((hovered.body.centre().0 - rest.body.centre().0).abs() < 1e-3);
+        assert!((hovered.body.centre().1 - rest.body.centre().1).abs() < 1e-3);
+        assert!(hovered.body.x > 0. && hovered.body.y > 0.);
+        assert!(hovered.body.x + hovered.body.w < size.0);
+        assert!(hovered.body.y + hovered.body.h < size.1);
+        let badge = hovered.badge.unwrap();
+        assert!(badge.x >= 0. && badge.y >= 0.);
+        assert!(badge.x + badge.w <= size.0 + 1e-3 && badge.y + badge.h <= size.1 + 1e-3);
+
+        // Unread dot also stays inside the canvas when hovered.
+        bubble.count = None;
+        bubble.unread = true;
+        let dot = bubble.shape(size).badge.unwrap();
+        assert!(dot.x >= 0. && dot.y >= 0.);
+        assert!(dot.x + dot.w <= size.0 && dot.y + dot.h <= size.1);
+
+        // Hit shape uses binary hover hysteresis even mid-animation.
+        bubble.hover_progress = Some(0.5);
+        assert_eq!(bubble.hit_shape(size).body, hovered.body);
+        bubble.hover = false;
+        assert_eq!(bubble.hit_shape(size).body, rest.body);
     }
 }
 

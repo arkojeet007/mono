@@ -53,6 +53,7 @@ pub(crate) const ASK_PATIENCE: Duration = Duration::from_secs(30);
 pub(crate) struct Listed {
     pub id: BotId,
     pub name: String,
+    pub avatar: u8,
     pub paused: bool,
     pub home: WorkspaceId,
     pub archived: bool,
@@ -65,6 +66,7 @@ impl From<&RosterBot> for Listed {
         Self {
             id: row.id,
             name: row.name.clone(),
+            avatar: row.avatar,
             paused: row.paused,
             home: row.home,
             archived: row.archived,
@@ -81,6 +83,7 @@ impl Listed {
         Self {
             id: bot.id,
             name: bot.config.name.clone(),
+            avatar: bot.avatar(),
             paused: bot.paused,
             home: bot.home_workspace,
             archived: bot.lifecycle != BotLifecycle::Active,
@@ -124,7 +127,7 @@ pub(crate) fn section(lang: Lang, asker: Option<&Asker>, listed: &[Listed]) -> E
         .into_iter()
         .map(|bot| ExtraChoice {
             id: bot.id.as_uuid().to_string(),
-            face: None,
+            face: Some(bot.avatar),
             title: bot.name.trim().to_owned(),
             note: bot
                 .paused

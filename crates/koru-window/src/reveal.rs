@@ -194,20 +194,65 @@ fn is_rect_covered(target: Bounds, occluders: &[Bounds]) -> bool {
     false
 }
 
+#[cfg(windows)]
+fn query_notification_state() -> Option<i32> {
+    use windows_sys::Win32::UI::Shell::SHQueryUserNotificationState;
+    let mut state = 0i32;
+    // SAFETY: `state` is a valid out-pointer for `SHQueryUserNotificationState`.
+    let hr = unsafe { SHQueryUserNotificationState(&mut state) };
+    (hr >= 0).then_some(state)
+}
+
+#[cfg(any(windows, test))]
+fn notification_state_blocks_topmost(state: i32) -> bool {
+    // QUNS_NOT_PRESENT (1), QUNS_BUSY (2), QUNS_RUNNING_D3D_FULL_SCREEN (3),
+    // QUNS_PRESENTATION_MODE (4) mean the desktop is locked/away or another
+    // app holds fullscreen/presentation mode; QUNS_ACCEPTS_NOTIFICATIONS (5),
+    // QUNS_APP (6), and QUNS_QUIET_TIME (7) are normal desktop states.
+    matches!(state, 1..=4)
+}
+
 /// True when Windows reports that no user is present at the desktop (locked
 /// workstation, screensaver, display off, or fast user switching).
 #[cfg(windows)]
 pub fn is_session_away() -> bool {
-    use windows_sys::Win32::UI::Shell::{QUNS_NOT_PRESENT, SHQueryUserNotificationState};
-    let mut state = 0i32;
-    // SAFETY: `state` is a valid out-pointer for `SHQueryUserNotificationState`.
-    let hr = unsafe { SHQueryUserNotificationState(&mut state) };
-    hr >= 0 && state == QUNS_NOT_PRESENT
+    use windows_sys::Win32::UI::Shell::QUNS_NOT_PRESENT;
+    query_notification_state() == Some(QUNS_NOT_PRESENT)
 }
 
 #[cfg(not(windows))]
 pub fn is_session_away() -> bool {
     false
+}
+
+/// True when the desktop is away/locked or another application owns a
+/// fullscreen or presentation surface, so passive topmost overlays should not
+/// reassert themselves over it.
+#[cfg(windows)]
+pub fn is_fullscreen_or_away() -> bool {
+    query_notification_state().is_some_and(notification_state_blocks_topmost)
+}
+
+#[cfg(not(windows))]
+pub fn is_fullscreen_or_away() -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub(crate) fn is_cloaked(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    let mut cloaked: u32 = 0;
+    // SAFETY: `hwnd` is a top-level window handle queried synchronously;
+    // DWM writes a 4-byte `u32` mask when supported.
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            std::ptr::addr_of_mut!(cloaked).cast(),
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    hr >= 0 && cloaked != 0
 }
 
 /// True when `window` is hidden, minimized, cloaked (e.g. on another virtual
@@ -218,9 +263,7 @@ pub fn is_session_away() -> bool {
 #[cfg(windows)]
 pub fn is_window_occluded(window: &Window) -> bool {
     use windows_sys::Win32::Foundation::{HWND, RECT};
-    use windows_sys::Win32::Graphics::Dwm::{
-        DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
-    };
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GW_HWNDPREV, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowRect, IsIconic,
         IsWindowVisible, WS_EX_LAYERED, WS_EX_TRANSPARENT,
@@ -241,21 +284,6 @@ pub fn is_window_occluded(window: &Window) -> bool {
     else {
         return false;
     };
-
-    fn is_cloaked(hwnd: HWND) -> bool {
-        let mut cloaked: u32 = 0;
-        // SAFETY: `hwnd` is a top-level window handle queried synchronously;
-        // DWM writes a 4-byte `u32` mask when supported.
-        let hr = unsafe {
-            DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAKED as u32,
-                std::ptr::addr_of_mut!(cloaked).cast(),
-                std::mem::size_of::<u32>() as u32,
-            )
-        };
-        hr >= 0 && cloaked != 0
-    }
 
     fn visible_bounds(hwnd: HWND) -> Option<Bounds> {
         let mut rect = RECT {
@@ -393,5 +421,17 @@ mod tests {
     #[test]
     fn empty_target_counts_as_covered() {
         assert!(is_rect_covered(b(0, 0, 0, 0), &[]));
+    }
+
+    #[test]
+    fn fullscreen_or_away_states_stand_down_while_normal_desktop_allows_topmost() {
+        // Away / busy / fullscreen D3D / presentation mode stand down.
+        for state in [1, 2, 3, 4] {
+            assert!(notification_state_blocks_topmost(state), "state={state}");
+        }
+        // Normal desktop (accepts notifications, app, quiet time) allows topmost.
+        for state in [5, 6, 7] {
+            assert!(!notification_state_blocks_topmost(state), "state={state}");
+        }
     }
 }

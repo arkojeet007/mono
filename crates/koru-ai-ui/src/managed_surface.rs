@@ -42,7 +42,7 @@ impl ChatSurface {
         }
     }
 
-    fn sync_room_choices(&mut self) {
+    pub(crate) fn update_room_mention_choices(&mut self) {
         let Some(room) = self.room_info() else { return };
         let mut choices: Vec<_> = room
             .participants
@@ -50,7 +50,9 @@ impl ChatSurface {
             .filter(|member| member.active && !member.deleted)
             .map(|member| ExtraChoice {
                 id: member.bot_id.to_string(),
-                face: None,
+                face: member
+                    .avatar
+                    .or_else(|| self.bot_faces.get(&member.bot_id).copied()),
                 title: member.name.clone(),
                 note: None,
                 folder: None,
@@ -65,7 +67,6 @@ impl ChatSurface {
                 folder: None,
             });
         }
-        self.set_bot_faces(self.bot_faces.clone());
         self.composer.set_extras(&ExtraSection {
             label: koru_i18n::t(self.lang, koru_i18n::Key::BotsMentionKind).into(),
             role: koru_core::attributes::ROLE_BOT.into(),
@@ -73,6 +74,14 @@ impl ChatSurface {
             choices,
             ..Default::default()
         });
+    }
+
+    fn sync_room_choices(&mut self) {
+        if self.room_info().is_none() {
+            return;
+        }
+        self.set_bot_faces(self.bot_faces.clone());
+        self.update_room_mention_choices();
     }
 
     /// **A refused switch to another agent**: while the conversation works

@@ -442,6 +442,7 @@ impl Widget for BubbleStory {
             unread: state == 1,
             stale: state == 4,
             hover: pointed.hovered == Some(0) || pointed.focused == Some(0),
+            hover_progress: None,
             open: story.flag(Control::Selected),
         }
         .element(text(Key::FloatChatBots).into());

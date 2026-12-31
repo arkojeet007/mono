@@ -340,6 +340,9 @@ impl Popup {
                         SetForegroundWindow(hwnd);
                         let command =
                             TrackPopupMenuEx(menu, TPM_RETURNCMD | flags, x, y, hwnd, &params);
+                        // Dismissing a native popup menu can shift the passive
+                        // bubble's Z-order behind the window that regained focus.
+                        let _ = koru_window::non_activating::ensure_topmost(window);
                         if let Some(id) = self.command_id(command as u32) {
                             ingest(id.clone(), None);
                         }

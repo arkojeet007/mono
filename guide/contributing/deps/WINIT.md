@@ -254,6 +254,21 @@ and strips `WS_EX_LAYERED`, `LayeredSurface::reveal` guards `set_visible(true)`
 with a temporary 0×0 `SetWindowRgn`, restores the passive layered styles, clears
 the region, and commits the already-rendered DIB atomically with no opaque flash.
 
+`with_window_level(WindowLevel::AlwaysOnTop)` on a hidden window is not enough
+to keep a passive bubble above normal apps on Windows 11. `winit`'s
+`set_visible(true)` rewrites `GWL_EXSTYLE` with `SetWindowLongW` and passes
+`SWP_NOZORDER`, and later `set_window_level(AlwaysOnTop)` calls are no-ops
+because winit's cached `WindowFlags::ALWAYS_ON_TOP` bit is already set.
+Windows 11 can also demote a passive `WS_EX_TOPMOST | WS_EX_NOACTIVATE` HWND
+below maximized non-topmost windows (such as a browser) while leaving the
+`WS_EX_TOPMOST` bit set in `GWL_EXSTYLE`. `koru_window::non_activating` flushes
+extended-style edits with `SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE |
+SWP_FRAMECHANGED)`, detects demotion read-only by walking `GW_HWNDPREV` for any
+visible uncloaked non-topmost window above the bubble, and bounces
+`HWND_NOTOPMOST` → `HWND_TOPMOST` (still with `SWP_NOACTIVATE`) if a direct
+`HWND_TOPMOST` call leaves it buried — standing down whenever
+`SHQueryUserNotificationState` reports fullscreen, presentation mode, or away.
+
 On Windows, winit posts the caption drag message and returns before the
 move ends. Hide the open chat when the drag starts and keep its view alive.
 The native move loop can consume the button release, so check the button

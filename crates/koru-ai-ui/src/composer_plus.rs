@@ -193,6 +193,9 @@ impl ChatSurface {
         self.bot_faces = faces;
         self.message_layouts.clear();
         self.composer.set_bot_faces(&self.bot_faces);
+        if self.room_info().is_some() {
+            self.update_room_mention_choices();
+        }
         self.messages_dirty = true;
         true
     }

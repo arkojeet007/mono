@@ -1060,6 +1060,11 @@ const ANIMATION_FRAME: Duration = Duration::from_millis(16);
 /// Slower animation pacing while a visible window is not focused (~15 FPS).
 const UNFOCUSED_ANIMATION_FRAME: Duration = Duration::from_millis(66);
 
+/// Brief 60 FPS pacing window after a passive floating bubble's pointer hover
+/// flips, so its scale-up/scale-down transition stays smooth without raising
+/// idle working-face sways above `UNFOCUSED_ANIMATION_FRAME`.
+const BUBBLE_HOVER_ANIM_WINDOW: Duration = Duration::from_millis(160);
+
 /// How often a hidden Koru process drains agent requests.
 ///
 /// The agent reader does not push into this winit loop, so a hidden process
@@ -2346,6 +2351,9 @@ struct Pane<V> {
     /// pace continuous animations (`ANIMATION_FRAME` / `UNFOCUSED_ANIMATION_FRAME`)
     /// so `request_redraw` never spins back-to-back faster than the target cadence.
     last_frame_began: Option<Instant>,
+    /// Brief 60 FPS pacing window for a passive floating bubble's hover scale
+    /// transition after `mouse_move` reports a change.
+    hover_anim_until: Option<Instant>,
     /// Whether this window still owes itself a `set_maximized(true)` when it
     /// is first revealed.
     ///
@@ -9176,6 +9184,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 ambient_redraw_only: std::cell::Cell::new(false),
                 retained: None,
                 last_frame_began: None,
+                hover_anim_until: None,
                 maximize_on_reveal: std::cell::Cell::new(maximize_on_reveal),
                 last_size_recovery: None,
                 focused_once: false,
@@ -19027,8 +19036,36 @@ Nothing was written. The store starts on demand, so this usually means it could 
             || (pane.stowed && pane.window.is_visible() == Some(false))
     }
 
+    /// Reassert topmost Z-order for any visible passive bubble that Windows
+    /// demoted below a normal window (for example behind a maximized browser),
+    /// without activating or stealing focus.
+    #[cfg(windows)]
+    pub(super) fn enforce_bubble_topmost(&mut self) {
+        let mut raised = Vec::new();
+        for (&id, pane) in &mut self.panes {
+            if pane.needs_shape()
+                && !pane.stowed
+                && pane.window.is_visible() == Some(true)
+                && koru_window::non_activating::ensure_topmost(&pane.window)
+            {
+                pane.occluded = false;
+                raised.push(id);
+            }
+        }
+        for id in raised {
+            self.request_redraw(id);
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn enforce_bubble_topmost(&mut self) {}
+
     #[cfg(windows)]
     fn poll_windows_occlusion(&mut self) {
+        // Restore any demoted floating bubbles before checking occlusion so a
+        // bubble buried behind a normal app comes back forward instead of
+        // pausing as "occluded".
+        self.enforce_bubble_topmost();
         let away = koru_window::is_session_away();
         let mut uncovered = Vec::new();
         for (&id, pane) in &mut self.panes {
@@ -19795,10 +19832,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
         } else {
             pane.window.set_visible(true);
             // A winit style rewrite can remove WS_EX_NOACTIVATE at reveal.
-            if pane.needs_shape() && !koru_window::non_activating::apply(&pane.window) {
-                pane.window.set_visible(false);
-                pane.floating_clip = None;
-                return;
+            if pane.needs_shape() {
+                if !koru_window::non_activating::apply(&pane.window) {
+                    pane.window.set_visible(false);
+                    pane.floating_clip = None;
+                    return;
+                }
+                let _ = koru_window::non_activating::raise_topmost(&pane.window);
             }
         }
         self.recover_collapsed_pane(id);
@@ -21974,6 +22014,12 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 if dismiss {
                     self.close_pane_with_restore(event_loop, id);
                 }
+                if !focused {
+                    // Switching to another app (e.g. a maximized browser) is
+                    // when Windows 11 most often buries a passive bubble; check
+                    // immediately instead of waiting for the 1 s poll.
+                    self.enforce_bubble_topmost();
+                }
             }
 
             // System light/dark flipped. Honoured only while preference is System
@@ -22565,6 +22611,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                     pane.cursor = (-1.0, -1.0);
                     let shown = AppearanceShown::now();
                     let changed = pane.view.mouse_move(-1.0, -1.0);
+                    if changed && pane.needs_shape() {
+                        pane.hover_anim_until = Some(Instant::now() + BUBBLE_HOVER_ANIM_WINDOW);
+                    }
                     if !self.show_appearance_change(&shown) && changed {
                         self.request_redraw(id);
                     }
@@ -22611,6 +22660,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 // pointing at an icon style only repaints.
                 let was_shown = AppearanceShown::now();
                 let changed = pane.view.mouse_move(x / self.zoom, y / self.zoom);
+                if changed && pane.needs_shape() {
+                    pane.hover_anim_until = Some(Instant::now() + BUBBLE_HOVER_ANIM_WINDOW);
+                }
                 pane.sync_cursor_icon();
                 if let Some(WindowRequest::Drag) = pane.view.take_window_request()
                     && pane.window.drag_window().is_ok()
@@ -24088,7 +24140,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             .iter()
             .filter(|(id, p)| !self.pane_unshown(p) && (p.view.animating() || fading(id)))
             .map(|(id, p)| {
-                let step = if p.focused {
+                let step = if p.focused || p.hover_anim_until.is_some_and(|until| until > now) {
                     ANIMATION_FRAME
                 } else {
                     UNFOCUSED_ANIMATION_FRAME

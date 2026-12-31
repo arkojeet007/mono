@@ -176,6 +176,15 @@ fn room_aliases_expand_to_real_members_and_keep_their_faces_without_a_roster() {
         view.set_bot_faces(Default::default());
         assert_eq!(view.bot_faces[&ids[0]], 55);
         assert_eq!(view.bot_faces[&ids[1]], 67);
+        assert_eq!(
+            view.mention_choices()
+                .choices
+                .iter()
+                .map(|c| c.face)
+                .collect::<Vec<_>>(),
+            vec![Some(55), Some(67), None],
+            "Room @ mention rows carry each member's avatar face while @all keeps the glyph"
+        );
         for ch in format!("{alias}hello").chars() {
             let s = ch.to_string();
             view.composer.key(

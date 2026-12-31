@@ -382,7 +382,11 @@ impl LayeredSurface {
             return false;
         }
         if window.is_visible() == Some(true) && crate::non_activating::is_layered(window) {
-            return self.commit_dib(window);
+            if !self.commit_dib(window) {
+                return false;
+            }
+            let _ = crate::non_activating::ensure_topmost(window);
+            return true;
         }
         let Some(hwnd) = hwnd_of(window) else {
             return false;
@@ -410,6 +414,7 @@ impl LayeredSurface {
             window.set_visible(false);
             return false;
         }
+        let _ = crate::non_activating::raise_topmost(window);
         true
     }
 
