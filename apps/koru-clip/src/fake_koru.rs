@@ -7,12 +7,14 @@
 //! queued: its read then comes without the durable sequence, as the Store
 //! serves a list holding a change accepted and not yet written.
 //!
-//! It is both of the helper's ports: the [`Reader`] the facts read through,
-//! and the publication's [`Store`], whose import lists what it is sent.
+//! It is all of the helper's ports: the [`Reader`] the facts read through,
+//! the publication's [`Store`], whose import lists what it is sent, and
+//! [`Act`] for Open in Koru and Undo.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
+use clip::act::{self, Act};
 use clip::lookup::NotAFact;
 use clip::publish::{Answer, Entry, Failure, Store};
 use koru_core::ids::{DocumentId, WorkspaceId};
@@ -39,6 +41,12 @@ pub struct FakeKoru {
     pub importer: RefCell<Option<Importer>>,
     pub sends: Cell<usize>,
     pub list_reads: Cell<usize>,
+    /// Open in Koru requests accepted.
+    pub opens: Cell<usize>,
+    /// Trash calls received.
+    pub trashes: Cell<usize>,
+    /// When set, every Open and Trash call fails with this, doing nothing.
+    pub act_failure: RefCell<Option<act::Failure>>,
 }
 
 impl FakeKoru {
@@ -59,6 +67,9 @@ impl FakeKoru {
             importer: RefCell::new(None),
             sends: Cell::new(0),
             list_reads: Cell::new(0),
+            opens: Cell::new(0),
+            trashes: Cell::new(0),
+            act_failure: RefCell::new(None),
         }
     }
 
@@ -154,6 +165,45 @@ impl Reader for FakeKoru {
             return Ok(Some(manifest.export_snapshot().expect("snapshot")));
         }
         Ok(self.systems.borrow().get(&document).cloned())
+    }
+}
+
+/// Open accepts; Trash answers as the Trash route does.
+impl Act for FakeKoru {
+    fn open(&self, _clip: DocumentId, _deadline: std::time::Instant) -> Result<(), act::Failure> {
+        if let Some(failure) = self.act_failure.borrow().clone() {
+            return Err(failure);
+        }
+        self.opens.set(self.opens.get() + 1);
+        Ok(())
+    }
+
+    fn trash(
+        &self,
+        workspace: WorkspaceId,
+        clip: DocumentId,
+        _deadline: std::time::Instant,
+    ) -> Result<(), act::Failure> {
+        self.trashes.set(self.trashes.get() + 1);
+        if let Some(failure) = self.act_failure.borrow().clone() {
+            return Err(failure);
+        }
+        let (listed, trashed) = {
+            let lists = self.lists.borrow();
+            let list = &lists.get(&workspace).expect("a workspace").1;
+            (
+                list.contains(store_document(clip)),
+                list.is_trashed(store_document(clip)),
+            )
+        };
+        if !listed {
+            return Err(act::Failure::Refused("document_not_found".into()));
+        }
+        if trashed {
+            return Err(act::Failure::Refused(act::IN_TRASH.into()));
+        }
+        self.trash(workspace, clip);
+        Ok(())
     }
 }
 

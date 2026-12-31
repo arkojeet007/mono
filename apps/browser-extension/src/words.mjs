@@ -7,9 +7,11 @@
 // Node tests it with the English messages file.
 //
 // A view is what page/confirmation.js draws:
-//   { tone, title, reasons: string[], detail: string | null, settled, lang, dir }
-// `tone` picks the icon: progress, saved, missing, link, not_saved, needs_you.
-// `settled` views go away by themselves after a few seconds.
+//   { tone, title, reasons: string[], detail: string | null, settled, lang, dir,
+//     clip_id?, actions?: [{ action, label }] }
+// `tone` picks the icon: progress, saved, missing, link, not_saved, needs_you,
+// info. `settled` views go away by themselves after a few seconds. A saved
+// view carries its clip and **Open in Koru** and **Undo** (act.mjs).
 
 export function makeWords(getMessage, { locale = 'en', dir = 'ltr' } = {}) {
   const numbers = new Intl.NumberFormat(locale);
@@ -31,6 +33,16 @@ export function makeWords(getMessage, { locale = 'en', dir = 'ltr' } = {}) {
     settled,
     lang: locale,
     dir,
+  });
+
+  /** A saved view, with the two actions on its clip (design/Confirmation.dc.html). */
+  const saved = (record, tone, title, options) => ({
+    ...view(tone, title, options),
+    clip_id: record.clip_id,
+    actions: [
+      { action: 'open', label: t('action_open') },
+      { action: 'undo', label: t('action_undo') },
+    ],
   });
 
   /** "in Personal · 2,400 words · 6 pictures": where, and what was kept. */
@@ -77,20 +89,35 @@ export function makeWords(getMessage, { locale = 'en', dir = 'ltr' } = {}) {
       return view('progress', t('confirmation_saving'), { settled: false });
     },
 
+    /**
+     * The same view once Koru confirmed Undo: its Undo goes away (S3), and
+     * Open in Koru with it, since the record that names the clip is gone
+     * (D11) and the clip is in Trash.
+     */
+    afterUndo(shown) {
+      if (!shown) return null;
+      return { ...shown, actions: [] };
+    },
+
+    /** Open in Koru or Undo on a clip deleted in Koru since (D13). */
+    gone(cause) {
+      return view('info', cause === 'trash' ? t('clip_in_trash') : t('clip_removed'));
+    },
+
     /** What a record that has an answer says; null for a state with nothing to say yet. */
     forRecord(record) {
       switch (record.state) {
         case 'finished':
           switch (record.outcome) {
             case 'saved':
-              return view('saved', t('confirmation_saved'), { detail: keptLine(record) });
+              return saved(record, 'saved', t('confirmation_saved'), { detail: keptLine(record) });
             case 'saved_missing':
-              return view('missing', t('confirmation_saved_missing'), {
+              return saved(record, 'missing', t('confirmation_saved_missing'), {
                 reasons: reasonLines(record),
                 detail: keptLine(record),
               });
             case 'saved_link':
-              return view('link', t('confirmation_saved_link'), {
+              return saved(record, 'link', t('confirmation_saved_link'), {
                 detail: t('confirmation_no_article'),
               });
             case 'not_saved_nothing_kept':

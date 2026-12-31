@@ -19,6 +19,8 @@ use super::*;
 use crate::facts::{Placed, StoreFacts};
 use crate::served_store::{Served, store_document};
 
+mod actions;
+
 const HERE: &str = "store-here";
 /// A peer id below any the Store draws, so the other device's entry wins
 /// the tie, or above, so it loses (as `two_entries` in the Store's tests).
@@ -68,6 +70,7 @@ fn talk(served: &Served, hello: serde_json::Value, rest: &[serde_json::Value]) -
     let mut written = Vec::new();
     converse(
         &contact(served),
+        &served.store_port(),
         &served.store_port(),
         &facts,
         &hello,

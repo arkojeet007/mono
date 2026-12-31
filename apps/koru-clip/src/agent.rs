@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Asking the Agent where a clip goes (`ClipTarget`), and who this Koru is.
+//! Asking the Agent where a clip goes (`ClipTarget`), and who this Koru is;
+//! and asking it to open a clip (`OpenLink`, D39).
 
 use std::io::Write as _;
 use std::time::{Duration, Instant};
@@ -40,6 +41,41 @@ fn left(deadline: Instant) -> Result<Duration, Unavailable> {
 /// Dial the Agent of `root`, greet it, and ask `ClipTarget`, all by
 /// `deadline`.
 pub fn clip_target(root: &Root, deadline: Instant) -> Result<Answer, Unavailable> {
+    match ask(root, Request::ClipTarget, deadline)? {
+        (device_id, Response::ClipTarget { target }) => Ok(Answer { device_id, target }),
+        // Refused, or answered something else: an Agent that does not know
+        // the question.
+        _ => Err(Unavailable("refused")),
+    }
+}
+
+/// Ask the Agent of `root` to open `document` (Open in Koru, D39), by
+/// `deadline`. `Ok` once the Agent **accepted** the link: it finds where the
+/// page lives and brings a window to it on its own thread, so this says
+/// nothing about the window (proved by hand, S3).
+pub fn open_link(
+    root: &Root,
+    document: koru_core::ids::DocumentId,
+    deadline: Instant,
+) -> Result<(), Unavailable> {
+    let request = Request::OpenLink {
+        document: document.as_uuid().to_string(),
+        node: None,
+    };
+    match ask(root, request, deadline)? {
+        (_, Response::Ok) => Ok(()),
+        _ => Err(Unavailable("refused")),
+    }
+}
+
+/// Dial the Agent of `root`, greet it, send `request`, and read its answer,
+/// all by `deadline`. Answers the device id from the welcome, and the
+/// response.
+fn ask(
+    root: &Root,
+    request: Request,
+    deadline: Instant,
+) -> Result<(String, Response), Unavailable> {
     let endpoint = root::agent_endpoint(root).map_err(|_| Unavailable("endpoint"))?;
     let stream = koru_ipc::connect_timed(&endpoint, left(deadline)?)
         .map_err(|_| Unavailable("not_running"))?;
@@ -51,7 +87,7 @@ pub fn clip_target(root: &Root, deadline: Instant) -> Result<Answer, Unavailable
         FRAME_VERSION,
         &FromShell::Request {
             id: 1,
-            body: Request::ClipTarget,
+            body: request,
         },
     )
     .and_then(|()| write.flush())
@@ -66,13 +102,7 @@ pub fn clip_target(root: &Root, deadline: Instant) -> Result<Answer, Unavailable
             return Err(Unavailable("frame"));
         }
         match koru_ipc::frame::decode::<FromAgent>(&raw).map_err(|_| Unavailable("decode"))? {
-            FromAgent::Response {
-                id: 1,
-                body: Response::ClipTarget { target },
-            } => return Ok(Answer { device_id, target }),
-            // Refused, or answered something else: an Agent that does not
-            // know the question.
-            FromAgent::Response { id: 1, .. } => return Err(Unavailable("refused")),
+            FromAgent::Response { id: 1, body } => return Ok((device_id, body)),
             FromAgent::Response { .. } | FromAgent::Push { .. } => continue,
         }
     }

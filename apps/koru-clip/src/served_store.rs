@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use clip::act::{self, Act};
 use clip::publish::{Answer, Entry, Failure, Store, TOGETHER_CAPABILITY};
 use koru_core::ids::{DocumentId, WorkspaceId};
 use koru_store_api::{AppState, KoruStore};
@@ -64,6 +65,11 @@ pub struct Served {
     pub port: u16,
     /// Import requests the Store received, over every run.
     pub imports: Arc<AtomicUsize>,
+    /// Trash requests the Store received, in this run.
+    pub trashes: Arc<AtomicUsize>,
+    /// Open in Koru requests: there is no Agent here, so each is accepted
+    /// and counted.
+    pub opens: AtomicUsize,
     pub workspaces: Vec<WorkspaceId>,
     dir: Option<tempfile::TempDir>,
     running: Option<Running>,
@@ -130,14 +136,20 @@ impl Served {
             Timestamp::now().millis(),
         );
         let counted = imports.clone();
+        let trashes = Arc::new(AtomicUsize::new(0));
+        let counted_trashes = trashes.clone();
         let app = koru_store_api::router(state.clone()).layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
                 let counted = counted.clone();
+                let counted_trashes = counted_trashes.clone();
                 async move {
-                    if request.method() == axum::http::Method::POST
-                        && request.uri().path().ends_with("/documents/import")
-                    {
-                        counted.fetch_add(1, Ordering::SeqCst);
+                    if request.method() == axum::http::Method::POST {
+                        let path = request.uri().path();
+                        if path.ends_with("/documents/import") {
+                            counted.fetch_add(1, Ordering::SeqCst);
+                        } else if path.ends_with("/trash") {
+                            counted_trashes.fetch_add(1, Ordering::SeqCst);
+                        }
                     }
                     next.run(request).await
                 }
@@ -173,6 +185,8 @@ impl Served {
             client,
             port,
             imports,
+            trashes,
+            opens: AtomicUsize::new(0),
             workspaces,
             dir,
             running: Some(Running {
@@ -205,6 +219,41 @@ impl Served {
 
     pub fn imports(&self) -> usize {
         self.imports.load(Ordering::SeqCst)
+    }
+
+    pub fn trashes(&self) -> usize {
+        self.trashes.load(Ordering::SeqCst)
+    }
+
+    pub fn opens(&self) -> usize {
+        self.opens.load(Ordering::SeqCst)
+    }
+
+    /// A change to `workspace`'s list accepted and **not yet written**: the
+    /// Store serves the list without its durable sequence until something
+    /// writes it ([`Served::write_list`]).
+    pub fn queue_edit(&self, workspace: WorkspaceId, change: impl FnOnce(&mut Manifest)) {
+        let mut list = self.list(workspace);
+        list.set_peer_id(9).unwrap();
+        let before = list.version();
+        change(&mut list);
+        let update = list.export_updates_since(&before).unwrap();
+        self.with_store(|store| {
+            let w = store_workspace(workspace);
+            let id = store.manifest_id(w).unwrap();
+            store
+                .apply_update(w, id, update, Timestamp::now(), UpdateOrigin::Store)
+                .unwrap();
+        });
+    }
+
+    /// Write whatever `workspace`'s list holds that is not yet written.
+    pub fn write_list(&self, workspace: WorkspaceId) {
+        self.with_store(|store| {
+            let w = store_workspace(workspace);
+            let id = store.manifest_id(w).unwrap();
+            store.flush(w, id, Timestamp::now()).unwrap();
+        });
     }
 
     pub fn with_store<T>(&self, work: impl FnOnce(&mut KoruStore) -> T) -> T {
@@ -308,6 +357,7 @@ impl Served {
         RouteStore {
             client: &self.client,
             pinned_port: self.port,
+            opens: &self.opens,
         }
     }
 }
@@ -317,6 +367,34 @@ impl Served {
 pub struct RouteStore<'a> {
     pub client: &'a koru_store_client::Client,
     pub pinned_port: u16,
+    pub opens: &'a AtomicUsize,
+}
+
+/// Open in Koru and Undo over the served routes: Undo through the Trash
+/// route, sent once to the pinned endpoint, read as the helper reads it.
+impl Act for RouteStore<'_> {
+    fn open(&self, _clip: DocumentId, _deadline: Instant) -> Result<(), act::Failure> {
+        self.opens.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn trash(
+        &self,
+        workspace: WorkspaceId,
+        clip: DocumentId,
+        deadline: Instant,
+    ) -> Result<(), act::Failure> {
+        let pin = Pin {
+            port: self.pinned_port,
+            deadline,
+        };
+        crate::store::trashed(self.client.trash_document_once(
+            store_workspace(workspace),
+            store_document(clip),
+            pin,
+            None,
+        ))
+    }
 }
 
 impl Store for RouteStore<'_> {

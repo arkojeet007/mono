@@ -55,24 +55,29 @@ fn anything_but_hello_first_is_protocol() {
     assert_eq!(end, End::Answered(Code::Protocol));
 }
 
+/// An action reaches for Koru like a save does: with no Agent on the root,
+/// `koru_unavailable`, and nothing was done.
 #[test]
-fn an_action_is_unconfirmed_until_increment_6() {
+fn an_action_with_no_koru_is_koru_unavailable() {
+    let empty = tempfile::tempdir().unwrap();
     let root = Root {
-        path: std::env::temp_dir(),
+        path: empty.path().to_path_buf(),
         explicit: true,
     };
-    let (end, out) = run(
-        Some(&root),
-        &[hello(serde_json::json!({"purpose": "open"}))],
-    );
-    assert_eq!(end, End::Answered(Code::Unconfirmed));
-    assert_eq!(
-        out,
-        vec![FromHelper::error(
-            Some(CLIP.parse().unwrap()),
-            Code::Unconfirmed
-        )]
-    );
+    for purpose in ["open", "undo"] {
+        let (end, out) = run(
+            Some(&root),
+            &[hello(serde_json::json!({"purpose": purpose}))],
+        );
+        assert_eq!(end, End::Answered(Code::KoruUnavailable));
+        assert_eq!(
+            out,
+            vec![FromHelper::error(
+                Some(CLIP.parse().unwrap()),
+                Code::KoruUnavailable
+            )]
+        );
+    }
 }
 
 /// No Agent on an unrelated root: answered within the bound, as
@@ -157,6 +162,8 @@ mod conversations {
     use crate::facts::{Placed, StoreFacts};
     use crate::fake_koru::FakeKoru;
 
+    mod actions;
+
     const HERE: &str = "store-here";
     const OTHER: &str = "store-other";
 
@@ -213,6 +220,7 @@ mod conversations {
             let mut written = Vec::new();
             converse(
                 &self.contact(),
+                &self.koru,
                 &self.koru,
                 &facts,
                 &hello,
@@ -624,7 +632,15 @@ mod cost {
         let facts = StoreFacts::new(&koru, placed(&workspaces));
         let mut written = Vec::new();
         let started = Instant::now();
-        converse(&contact, &koru, &facts, &hello, &mut &[][..], &mut written);
+        converse(
+            &contact,
+            &koru,
+            &koru,
+            &facts,
+            &hello,
+            &mut &[][..],
+            &mut written,
+        );
         let took = started.elapsed();
         let out = answers(&written);
         let Some(FromHelper::Ready(ready)) = out.first() else {

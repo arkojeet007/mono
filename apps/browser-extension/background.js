@@ -5,6 +5,8 @@
 // helper `koru-clip`, and the scripts it puts into the page. The save itself is
 // src/save.mjs; this file only hands it the browser.
 
+import { act } from './src/act.mjs';
+import { isClipId } from './src/messages.mjs';
 import { saveTab } from './src/save.mjs';
 import { IndexedDbStore } from './src/store-idb.mjs';
 import { makeWords } from './src/words.mjs';
@@ -109,7 +111,22 @@ function save(tab) {
   });
 }
 
+/**
+ * Open in Koru or Undo, pressed on the confirmation (page/confirmation.js).
+ * Only this extension's own script in a tab can send it, and only with a
+ * clip id: the record says the rest.
+ */
+function onAction(message, sender) {
+  if (sender.id !== chrome.runtime.id || !sender.tab || sender.tab.id === undefined) return;
+  if (message?.type !== 'koru-clip-action' || !isClipId(message.clip_id)) return;
+  if (message.action !== 'open' && message.action !== 'undo') return;
+  act(deps, { clipId: message.clip_id, purpose: message.action, tabId: sender.tab.id }).catch(
+    (error) => log('act_failed', { name: error?.name ?? 'Error' }),
+  );
+}
+
 chrome.action.onClicked.addListener(save);
+chrome.runtime.onMessage.addListener(onAction);
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command === COMMAND) save(tab);
 });

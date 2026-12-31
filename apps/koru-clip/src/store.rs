@@ -4,6 +4,7 @@
 
 use std::time::Instant;
 
+use clip::act::{self, Act};
 use clip::page::Page;
 use clip::publish::{Answer, Entry, Failure, Store, TOGETHER_CAPABILITY};
 use koru_core::ids::{DocumentId, WorkspaceId};
@@ -59,6 +60,53 @@ impl Store for ClientStore<'_> {
                 .import_documents_once(workspace_id(workspace), &body, pin),
             sent,
         )
+    }
+}
+
+/// Open in Koru and Undo (D39): the Agent of the root the helper reached,
+/// and the Store endpoint found at `hello`.
+pub struct ClientActs<'a> {
+    pub root: &'a crate::root::Root,
+    pub client: &'a koru_api_client::Client,
+    /// The Store the lookup read: Undo goes there or nowhere.
+    pub pinned_port: u16,
+}
+
+impl Act for ClientActs<'_> {
+    fn open(&self, clip: DocumentId, deadline: Instant) -> Result<(), act::Failure> {
+        crate::agent::open_link(self.root, clip, deadline).map_err(|why| {
+            tracing::warn!(why = why.0, "the Agent did not accept the link");
+            act::Failure::NotSent
+        })
+    }
+
+    fn trash(
+        &self,
+        workspace: WorkspaceId,
+        clip: DocumentId,
+        deadline: Instant,
+    ) -> Result<(), act::Failure> {
+        let pin = Pin {
+            port: self.pinned_port,
+            deadline,
+        };
+        trashed(
+            self.client
+                .trash_document_once(workspace_id(workspace), document_id(clip), pin),
+        )
+    }
+}
+
+/// The Trash call's result, as an action reads it.
+pub(crate) fn trashed(result: Result<(), OnceError>) -> Result<(), act::Failure> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(OnceError::Refused(failure)) => Err(act::Failure::Refused(failure.code.clone())),
+        Err(OnceError::Unsent(why)) => {
+            tracing::warn!(?why, "the Trash call was not sent");
+            Err(act::Failure::NotSent)
+        }
+        Err(OnceError::MayHaveBeenSent(_)) => Err(act::Failure::MayHaveBeenSent),
     }
 }
 

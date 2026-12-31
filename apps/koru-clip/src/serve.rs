@@ -11,13 +11,17 @@
 //!   save.
 //! - **After `document_exists`,** the read-back follows the same rule.
 //!
-//! What later increments add is marked where it goes: Open and Undo (6), a
-//! Koru that is not running (7), and Cancel after the send (9). Nothing this
-//! helper cannot prove is ever answered **Saved**.
+//! - **A `hello` with `purpose`** (Open in Koru, Undo) is looked up the same
+//!   way and answered once from the action column ([`clip::act`]).
+//!
+//! What later increments add is marked where it goes: a Koru that is not
+//! running (7), and Cancel after the send (9). Nothing this helper cannot
+//! prove is ever answered **Saved**.
 
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
+use clip::act::{self, Act};
 use clip::assembly::{Assembly, Capture};
 use clip::contract::Cause;
 use clip::contract::{
@@ -99,12 +103,6 @@ pub fn serve(root: Option<&Root>, reader: &mut impl Read, writer: &mut impl Writ
     let Some(root) = root else {
         return fail(writer, clip_id, Code::KoruUnavailable);
     };
-    // Open in Koru and Undo are Increment 6. To an action, `unconfirmed`
-    // means nothing was done, and the button stays.
-    if hello.purpose != Purpose::Save {
-        return fail(writer, clip_id, Code::Unconfirmed);
-    }
-
     let deadline = Instant::now() + REACH_KORU;
     let Ok(agent) = agent::clip_target(root, deadline) else {
         // A Koru that is not running is started in Increment 7.
@@ -164,12 +162,17 @@ pub fn serve(root: Option<&Root>, reader: &mut impl Read, writer: &mut impl Writ
         client: &client,
         pinned_port,
     };
+    let acts = crate::store::ClientActs {
+        root,
+        client: &client,
+        pinned_port,
+    };
     let contact = Contact {
         koru_store,
         workspaces: known,
         front,
     };
-    let end = converse(&contact, &store, &facts, &hello, reader, writer);
+    let end = converse(&contact, &store, &acts, &facts, &hello, reader, writer);
     tracing::debug!(system_documents = facts.system_reads(), "facts read");
     end
 }
@@ -218,6 +221,7 @@ impl Contact {
 pub fn converse<F: Facts + ?Sized>(
     contact: &Contact,
     store: &impl Store,
+    koru: &impl Act,
     facts: &F,
     hello: &Hello,
     reader: &mut impl Read,
@@ -225,6 +229,9 @@ pub fn converse<F: Facts + ?Sized>(
 ) -> End {
     let clip_id = Some(hello.clip_id);
     let lists = Lookup::new(facts, Instant::now() + STORE_CALL);
+    if hello.purpose != Purpose::Save {
+        return action(contact, koru, &lists, hello, writer);
+    }
     let (destination, settled_for_ms) = match hello.workspace_id {
         // The clip's destination was fixed before; it is never changed
         // without the person (TECHNICAL §6). Where the clip is now is the
@@ -372,6 +379,50 @@ pub fn converse<F: Facts + ?Sized>(
         }
         Outcome::Failed { code, cause } => fail_with(writer, clip_id, code, cause),
     }
+}
+
+/// A `hello` for Open in Koru or Undo (D39): the lookup's action column,
+/// one answer, and nothing else on the port. A clip with no destination was
+/// never saved: nothing to act on.
+fn action<F: Facts + ?Sized>(
+    contact: &Contact,
+    koru: &impl Act,
+    lists: &Lookup<'_, F>,
+    hello: &Hello,
+    writer: &mut impl Write,
+) -> End {
+    let (row, number) = match hello.workspace_id {
+        Some(id) => {
+            let destination = contact.destination(id);
+            let row = lists.row(
+                DocumentId::from_uuid(hello.clip_id),
+                destination,
+                contact.bound_here(hello.koru_store.as_deref()),
+            );
+            (row, row.number(destination))
+        }
+        None => (Row::NotFound, 10),
+    };
+    let answer = act::answer(
+        row,
+        hello.purpose,
+        hello.clip_id,
+        koru,
+        Instant::now() + STORE_CALL,
+    );
+    tracing::debug!(
+        clip = %hello.clip_id,
+        purpose = ?hello.purpose,
+        row = number,
+        lists = lists.list_reads(),
+        "acted"
+    );
+    let end = match &answer {
+        FromHelper::Error(error) => End::Answered(error.code),
+        _ => End::Done,
+    };
+    let _ = send(writer, &answer);
+    end
 }
 
 /// An earlier try's clip, found where a list holds it. In slice 1 no facts

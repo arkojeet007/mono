@@ -129,6 +129,10 @@ fn store_ws(id: WorkspaceId) -> koru_store_core::ids::WorkspaceId {
     koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid())
 }
 
+fn store_doc(id: DocumentId) -> koru_store_core::ids::DocumentId {
+    koru_store_core::ids::DocumentId::from_uuid(id.as_uuid())
+}
+
 #[test]
 #[ignore = "needs a running stack on an isolated root"]
 fn item_18_against_the_running_store() {
@@ -305,5 +309,46 @@ fn trash_web_clips_in_a_stopped_root() {
         .find(|entry| entry.id == web_clips)
         .expect("Web clips listed");
     assert!(listed.trashed_at.is_some());
-    println!("S2 TRASH {} in {}", web_clips.to_storage(), workspace.to_storage());
+    println!(
+        "S2 TRASH {} in {}",
+        web_clips.to_storage(),
+        workspace.to_storage()
+    );
+}
+
+/// **S2's Trash step on a running stack, through the public Trash route**
+/// (PLAN Increment 6). Not the route a window's *Move to trash* takes, but
+/// with the window open and nothing stopped: put the root's only workspace's
+/// listed Web clips (the first generation listed outside Trash) in Trash,
+/// sent once to the running Store. Run as
+/// `KORU_ROOT=<root> cargo test -p koru-clip trash_web_clips_through_the_route -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs a running stack on an isolated root; run by hand for S2"]
+fn trash_web_clips_through_the_route() {
+    let root = isolated_root();
+    let client = connect(&root);
+    let workspaces = client.store().workspaces().unwrap();
+    assert_eq!(workspaces.len(), 1, "one workspace expected");
+    let workspace = WorkspaceId::from_uuid(workspaces[0].id.as_uuid());
+    let listed = client.store().documents(workspaces[0].id).unwrap();
+    let in_use = |id: DocumentId| {
+        listed
+            .iter()
+            .any(|entry| entry.id == store_doc(id) && entry.trashed_at.is_none())
+    };
+    let web_clips = (0..1_000)
+        .map(|generation| web_clips_document_id(workspace, generation))
+        .find(|id| in_use(*id))
+        .expect("a listed Web clips outside Trash");
+    let pin = koru_store_client::Pin {
+        port: client.store().discovery().port,
+        deadline: Instant::now() + STORE_CALL,
+    };
+    let answer = client.trash_document_once(store_ws(workspace), store_doc(web_clips), pin);
+    println!(
+        "S2 TRASH THROUGH THE ROUTE {} in {}: {answer:?}",
+        web_clips.as_uuid(),
+        workspace.as_uuid()
+    );
+    answer.unwrap();
 }

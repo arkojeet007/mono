@@ -129,5 +129,21 @@
   "unconfirmed": {
     "message": "Koru has not confirmed this save.",
     "description": "The confirmation when the page was handed to Koru and no answer came (D18)."
+  },
+  "action_open": {
+    "message": "Open in Koru",
+    "description": "The confirmation's button that opens the saved page in Koru."
+  },
+  "action_undo": {
+    "message": "Undo",
+    "description": "The confirmation's button that moves the saved page to Koru's Trash."
+  },
+  "clip_in_trash": {
+    "message": "This page is in Koru's Trash",
+    "description": "Open in Koru or Undo found the page deleted in Koru and still in its Trash (D13)."
+  },
+  "clip_removed": {
+    "message": "This page is no longer in Koru",
+    "description": "Open in Koru or Undo found the page deleted in Koru and gone from its Trash (D13)."
   }
 }
