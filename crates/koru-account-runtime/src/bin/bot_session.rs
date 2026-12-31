@@ -431,7 +431,36 @@ async fn run_carrier_subcommand(args: &[String]) -> io::Result<()> {
     }
 }
 
+/// Prevent child processes spawned by `koru-bot-session` (detached `host`,
+/// MCP tool servers, desktop viewer) from inheriting this process's piped
+/// standard handles on Windows. Otherwise a long-lived child holds the write
+/// end of `koru.exe`'s progress pipe open after `prepare` exits, stalling
+/// `cloud_setup.rs` until its 340s timeout.
+#[cfg(windows)]
+pub(crate) fn clear_std_handle_inheritance() {
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for std_id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: Querying and clearing inheritance on our own standard
+        // handles only; null and invalid handles are skipped.
+        unsafe {
+            let handle = GetStdHandle(std_id);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn clear_std_handle_inheritance() {}
+
 fn main() -> std::process::ExitCode {
+    clear_std_handle_inheritance();
     let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

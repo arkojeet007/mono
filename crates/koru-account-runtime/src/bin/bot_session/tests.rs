@@ -1453,3 +1453,108 @@ async fn iroh_send_stream_shutdown_sends_clean_quic_fin() {
     client_ep.close().await;
     server.await.unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn detached_child_does_not_hold_parent_stdout_pipe_open() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+
+    const ROLE_VAR: &str = "BOT_SESSION_TEST_PIPE_ROLE";
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    match std::env::var(ROLE_VAR).as_deref() {
+        Ok("host") => {
+            // Emit one ready line with our PID, then stay alive well past the
+            // parent's EOF deadline to mirror a resident `koru-bot-session host`.
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "ready {}", std::process::id());
+            let _ = out.flush();
+            std::thread::sleep(Duration::from_secs(15));
+            return;
+        }
+        Ok("prepare") => {
+            clear_std_handle_inheritance();
+            let exe = std::env::current_exe().unwrap();
+            let mut child = Command::new(exe)
+                .args([
+                    "--exact",
+                    "tests::detached_child_does_not_hold_parent_stdout_pipe_open",
+                    "--nocapture",
+                ])
+                .env(ROLE_VAR, "host")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+                .spawn()
+                .unwrap();
+            let stdout = child.stdout.take().unwrap();
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            let ready_line = loop {
+                line.clear();
+                let n = reader.read_line(&mut line).unwrap();
+                assert!(n > 0, "host exited before emitting ready");
+                if line.starts_with("ready ") {
+                    break line;
+                }
+            };
+            drop(reader);
+            let mut out = std::io::stdout().lock();
+            let _ = write!(out, "{ready_line}");
+            let _ = out.flush();
+            return;
+        }
+        _ => {}
+    }
+
+    let exe = std::env::current_exe().unwrap();
+    let mut prepare = Command::new(exe)
+        .args([
+            "--exact",
+            "tests::detached_child_does_not_hold_parent_stdout_pipe_open",
+            "--nocapture",
+        ])
+        .env(ROLE_VAR, "prepare")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdout = prepare.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut buf = String::new();
+        let res = stdout.read_to_string(&mut buf).map(|_| buf);
+        let _ = tx.send(res);
+    });
+
+    // Without `clear_std_handle_inheritance()`, EOF blocks for the detached
+    // child's full 15s sleep. With the fix, EOF arrives immediately when
+    // `prepare` exits even though the detached `host` is still running.
+    let output = rx
+        .recv_timeout(Duration::from_secs(4))
+        .expect("parent stdout pipe should reach EOF immediately after prepare exits")
+        .unwrap();
+    let status = prepare.wait().unwrap();
+    assert!(status.success());
+    let _ = reader.join();
+
+    let host_pid: u32 = output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("ready "))
+        .and_then(|pid| pid.trim().parse().ok())
+        .unwrap_or_else(|| panic!("expected `ready <pid>` line in output, got: {output:?}"));
+
+    // Clean up the still-sleeping detached helper process immediately.
+    let _ = Command::new("taskkill")
+        .args(["/PID", &host_pid.to_string(), "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}

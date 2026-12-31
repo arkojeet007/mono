@@ -2456,6 +2456,9 @@ pub fn run_prepare(
                 return 2;
             }
             emit("starting");
+            // Ensure detached `host` only inherits its own piped stdout and
+            // never holds `prepare`'s stdout pipe back to `koru.exe` open.
+            super::clear_std_handle_inheritance();
             let mut cmd = Command::new(self_exe);
             cmd.arg("host")
                 .arg(selector_str)
