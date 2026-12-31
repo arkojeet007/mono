@@ -85,8 +85,105 @@ export function makeWords(getMessage, { locale = 'en', dir = 'ltr' } = {}) {
     return lines;
   };
 
+  /** "Web clips in Personal": where a row's page went or is going. */
+  const whereLine = (record) => {
+    const workspace = record.result?.workspace?.name ?? record.destination?.workspace_name;
+    return workspace ? t('row_in_web_clips', [workspace]) : null;
+  };
+  const withWhere = (record, said) => {
+    const where = whereLine(record);
+    return where ? `${where}${t('detail_separator')}${said}` : said;
+  };
+
   return {
     t,
+
+    /**
+     * A row of the Koru panel's Recent saves (design/Panel.dc.html, "Recent
+     * saves · a save Koru has not answered"): `{ clip_id, title, line,
+     * reasons, actions }`. Null for a record slice 1 does not list.
+     */
+    row(record) {
+      const base = { clip_id: record.clip_id, title: record.title || record.url, reasons: [] };
+      const open = { action: 'open', label: t('action_open') };
+      const undo = { action: 'undo', label: t('action_undo') };
+      switch (record.state) {
+        case 'unconfirmed':
+          return {
+            ...base,
+            tone: 'needs_you',
+            line: withWhere(record, t('unconfirmed')),
+            actions: [
+              { action: 'retry', label: t('action_retry') },
+              { action: 'cancel', label: t('action_cancel') },
+            ],
+          };
+        case 'cancelling':
+          // No actions until Koru can be reached (the design's second row).
+          return { ...base, tone: 'progress', line: t('cancelling'), actions: [] };
+        case 'finished':
+          switch (record.outcome) {
+            case 'saved':
+              return { ...base, tone: 'saved', line: withWhere(record, t('row_saved')), actions: [open, undo] };
+            case 'saved_missing':
+              return {
+                ...base,
+                tone: 'missing',
+                line: withWhere(record, t('confirmation_saved_missing')),
+                reasons: reasonLines(record),
+                actions: [open, undo],
+              };
+            case 'saved_link':
+              return {
+                ...base,
+                tone: 'link',
+                line: withWhere(record, t('confirmation_saved_link')),
+                actions: [open, undo],
+              };
+            case 'clip_gone':
+              return {
+                ...base,
+                tone: 'info',
+                line: record.cause === 'trash' ? t('clip_in_trash') : t('clip_removed'),
+                actions: [],
+              };
+            default:
+              return null;
+          }
+        default:
+          return null;
+      }
+    },
+
+    /** A row after Open in Koru or Undo was pressed on it (act.mjs's outcome). */
+    rowAfter(row, outcome) {
+      if (outcome.outcome === 'undone') {
+        return { ...row, tone: 'info', line: t('moved_to_trash'), reasons: [], actions: [] };
+      }
+      if (outcome.outcome === 'gone') {
+        const line = outcome.cause === 'trash' ? t('clip_in_trash') : t('clip_removed');
+        return { ...row, tone: 'info', line, reasons: [], actions: [] };
+      }
+      if (outcome.outcome === 'nothing') return { ...row, notice: t('action_not_done') };
+      return row;
+    },
+
+    /** The panel's own words (design/Panel.dc.html). */
+    panel() {
+      return {
+        title: t('recent_saves'),
+        empty: t('panel_empty'),
+        saveThis: t('panel_save_this'),
+        lang: locale,
+        dir,
+      };
+    },
+
+    /** The button's title: the needs-you mark in words, or the plain title. */
+    buttonTitle(needsYou) {
+      if (needsYou > 0) return counted('mark_needs_you', needsYou, [numbers.format(needsYou)]);
+      return t('action_title');
+    },
 
     /**
      * At the click, and while the page is read and sent: **Cancel** stops it
@@ -138,6 +235,8 @@ export function makeWords(getMessage, { locale = 'en', dir = 'ltr' } = {}) {
               return saved(record, 'link', t('confirmation_saved_link'), {
                 detail: t('confirmation_no_article'),
               });
+            case 'clip_gone':
+              return view('info', record.cause === 'trash' ? t('clip_in_trash') : t('clip_removed'));
             case 'not_saved_nothing_kept':
               if (record.reason === 'not_on_computer') {
                 return view('not_saved', t('not_on_computer'), {
@@ -158,7 +257,15 @@ export function makeWords(getMessage, { locale = 'en', dir = 'ltr' } = {}) {
             detail: record.cause === 'disk_full' ? t('not_saved_disk_full') : null,
           });
         case 'unconfirmed':
-          return view('needs_you', t('unconfirmed'));
+          // Never *Not saved* while Koru may have it (D18).
+          return {
+            ...view('needs_you', t('unconfirmed')),
+            clip_id: record.clip_id,
+            actions: [
+              { action: 'retry', label: t('action_retry') },
+              { action: 'cancel', label: t('action_cancel') },
+            ],
+          };
         case 'cancelling':
           // Cancel went unanswered after `commit`: Koru may have the clip.
           // No buttons, and it fades; the panel's row carries the state from

@@ -142,6 +142,47 @@
     "message": "Undo",
     "description": "The confirmation's button that moves the saved page to Koru's Trash."
   },
+  "action_retry": {
+    "message": "Try again",
+    "description": "Button: a whole new try of a save Koru has not confirmed (D18; design/Confirmation.dc.html, design/Panel.dc.html)."
+  },
+  "recent_saves": {
+    "message": "Recent saves",
+    "description": "The Koru panel's list, and the entry in the button's own menu that opens it (design/Panel.dc.html, design/Button.dc.html)."
+  },
+  "panel_empty": {
+    "message": "Pages you save from this browser appear here.",
+    "description": "Recent saves before there is anything in it (design/Panel.dc.html)."
+  },
+  "panel_save_this": {
+    "message": "Save this page",
+    "description": "In the panel a click on a marked button opens: saves the page in front, since that click saved nothing (design/Panel.dc.html, use 2)."
+  },
+  "row_in_web_clips": {
+    "message": "Web clips in $WORKSPACE$",
+    "description": "Where a row's page went or is going, in Recent saves (design/Panel.dc.html).",
+    "placeholders": {
+      "workspace": { "content": "$1", "example": "Personal" }
+    }
+  },
+  "row_saved": {
+    "message": "Saved",
+    "description": "A row's outcome in Recent saves (design/Panel.dc.html)."
+  },
+  "mark_needs_you_one": {
+    "message": "Koru: $COUNT$ page needs you",
+    "description": "The button's title while it wears the needs-you mark (design/Button.dc.html).",
+    "placeholders": {
+      "count": { "content": "$1", "example": "1" }
+    }
+  },
+  "mark_needs_you_other": {
+    "message": "Koru: $COUNT$ pages need you",
+    "description": "The button's title while it wears the needs-you mark, for more than one page (design/Button.dc.html gives the form for one).",
+    "placeholders": {
+      "count": { "content": "$1", "example": "2" }
+    }
+  },
   "action_cancel": {
     "message": "Cancel",
     "description": "The confirmation's button while it says Saving…: stops the save. If Koru already has the page, the confirmation shows it saved, with Undo."

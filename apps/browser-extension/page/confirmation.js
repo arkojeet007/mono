@@ -233,7 +233,8 @@ var koruConfirmation =
           list.forEach(function (item, index) {
             var button = document.createElement('button');
             button.type = 'button';
-            button.className = index === 0 && item.action === 'open' ? 'primary' : 'secondary';
+            button.className =
+              index === 0 && (item.action === 'open' || item.action === 'retry') ? 'primary' : 'secondary';
             button.textContent = item.label;
             button.addEventListener('click', function (event) {
               press(event, view.clip_id, item.action);

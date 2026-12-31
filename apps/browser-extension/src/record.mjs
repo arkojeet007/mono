@@ -24,7 +24,16 @@ export const OUTCOMES = Object.freeze([
   'saved_missing',
   'saved_link',
   'not_saved_nothing_kept',
+  // A later try found the clip had been in Koru and was deleted there since
+  // (D13): Koru held it, so the page is let go.
+  'clip_gone',
 ]);
+
+/**
+ * The states in which an attempt may be unsettled: Koru may have the clip.
+ * Their page is kept until the person cancels or Koru is found to hold it.
+ */
+export const UNSETTLED = Object.freeze(['unconfirmed', 'cancelling']);
 
 /** The page itself: what a finished or withdrawn record no longer holds. */
 const PAGE_FIELDS = ['markdown', 'picture_list', 'left_out'];
@@ -131,7 +140,7 @@ function replayedFacts(record) {
  * may have the clip already (D16).
  */
 export function toCancelling(record) {
-  from(record, ['sending'], 'be cancelled');
+  from(record, ['sending', 'unconfirmed'], 'be cancelled');
   return { ...record, state: 'cancelling' };
 }
 
@@ -155,7 +164,8 @@ export function toSaved(record, saved) {
     summary.pictures_total = saved.pictures_total;
     summary.pictures_missing = saved.pictures_total - saved.pictures_kept;
   }
-  const { commit_sent: _settled, ...rest } = withoutPage(record);
+  // `code` was an unsettled try's reason: a saved record has none.
+  const { commit_sent: _settled, code: _code, ...rest } = withoutPage(record);
   return {
     ...rest,
     state: 'finished',
@@ -176,6 +186,100 @@ export function toUnconfirmed(record, { code } = {}) {
   from(record, ['sending'], 'be unconfirmed');
   if (!record.commit_sent) throw new IllegalMove(record.state, 'be unconfirmed before commit');
   return { ...record, state: 'unconfirmed', code: code ?? null };
+}
+
+/**
+ * A later try ended without settling the clip, or was refused while an
+ * earlier attempt is unsettled (TECHNICAL §7): the record stays
+ * `unconfirmed`, never `failed_kept`, with the reason beside it.
+ */
+export function stillUnconfirmed(record, { code }) {
+  from(record, ['unconfirmed'], 'stay unconfirmed');
+  return { ...record, code: code ?? null };
+}
+
+/**
+ * **Cancel** on a save Koru may have, and Koru found nothing (D19, D38): the
+ * page is discarded, and the record keeps only what a late arrival needs to
+ * be worded and rechecked. It is not listed. `recheck_counter` says when it
+ * was last rechecked; 0 is never, so a new one is checked first.
+ */
+export function toWithdrawn(record) {
+  from(record, UNSETTLED, 'be withdrawn');
+  const out = {
+    clip_id: record.clip_id,
+    state: 'withdrawn',
+    url: record.url,
+    title: record.title,
+    clicked_at: record.clicked_at,
+    destination: record.destination,
+    kind: record.kind,
+    still_loading: record.still_loading,
+    summary: record.summary ? { ...record.summary } : undefined,
+    recheck_counter: 0,
+  };
+  if (out.summary === undefined) delete out.summary;
+  if (out.kind === undefined) delete out.kind;
+  if (out.still_loading === undefined) delete out.still_loading;
+  return out;
+}
+
+/** A withdrawn record's last recheck, by the counter (TECHNICAL §7). */
+export function rechecked(record, counter) {
+  from(record, ['withdrawn'], 'be rechecked');
+  return { ...record, recheck_counter: counter };
+}
+
+/**
+ * A withdrawn save turned up in Koru after all (D19, D38): saved, worded from
+ * the summary it kept, listed again with **Undo** and the needs-you mark until
+ * the person has been shown it.
+ */
+export function toReturned(record, { workspace }) {
+  from(record, ['withdrawn'], 'return');
+  const facts = replayedFacts(record);
+  const { recheck_counter: _counter, ...rest } = record;
+  return {
+    ...rest,
+    state: 'finished',
+    outcome: savedOutcome(record, facts),
+    result: {
+      workspace: { id: workspace.id, name: workspace.name },
+      pictures_kept: facts.pictures_kept,
+      pictures_total: facts.pictures_total,
+      missing: facts.missing,
+      replayed: true,
+    },
+    returned: true,
+    unseen: true,
+  };
+}
+
+/**
+ * A later try found the clip was in Koru and has been deleted there since
+ * (D13): Koru held it, so the page goes, and the record says where it is.
+ */
+export function toGone(record, { cause }) {
+  from(record, UNSETTLED, 'be gone');
+  const { commit_sent: _settled, code: _code, ...rest } = withoutPage(record);
+  return { ...rest, state: 'finished', outcome: 'clip_gone', cause: cause ?? null };
+}
+
+/**
+ * Listed in Recent saves until the person has been shown it (Q12): a result
+ * that came after the confirmation had gone. Cleared when the panel that
+ * showed it closes.
+ */
+export function withUnseen(record) {
+  from(record, ['finished'], 'wait to be seen');
+  return { ...record, unseen: true };
+}
+
+/** The panel that showed this result has closed: it leaves Recent saves (Q12). */
+export function seen(record) {
+  from(record, ['finished'], 'be seen');
+  const { unseen: _unseen, ...rest } = record;
+  return rest;
 }
 
 /**

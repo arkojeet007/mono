@@ -9,6 +9,7 @@
 //   put(record)    -> Promise<void>   (resolves once the write is durable)
 //   delete(clipId) -> Promise<void>
 //   list()         -> Promise<record[]>
+//   byState(states) -> Promise<record[]>  (only the records in those states)
 //
 // Records are plain data. A store hands out copies, so nothing the caller does
 // to a record changes what was written.
@@ -38,5 +39,12 @@ export class MemoryStore {
 
   async list() {
     return [...this.records.values()].map((record) => structuredClone(record));
+  }
+
+  async byState(states) {
+    const wanted = new Set(states);
+    return [...this.records.values()]
+      .filter((record) => wanted.has(record.state))
+      .map((record) => structuredClone(record));
   }
 }

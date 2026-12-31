@@ -18,6 +18,7 @@
 
 import { limitStored, processCapture } from './capture.mjs';
 import { chunkPart } from './chunks.mjs';
+import { applyRechecked, pickRechecks } from './recheck.mjs';
 import { fitsInMessage, LIMITS, utf8 } from './framing.mjs';
 import {
   buildBegin,
@@ -46,6 +47,53 @@ export const SAVE_DEADLINE_MS = 90_000;
 
 /** The saves running in this background, by clip id: what **Cancel** reaches. */
 const running = new Map();
+
+/** Whether a save of `clipId` is running in this background, with its own port. */
+export function isRunning(clipId) {
+  return running.has(clipId);
+}
+
+/**
+ * The page as it goes to the helper: `begin`, then the chunks of each part
+ * (contract §2). `{ tooLarge: true }` when a record is over the limits (one
+ * written by an older build, say): it is never sent for the helper to refuse.
+ * Counted again here, as it leaves.
+ */
+export function pageMessages(record) {
+  const clipId = record.clip_id;
+  const begin = buildBegin({
+    clipId,
+    workspaceId: record.destination.workspace_id,
+    clickedAt: record.clicked_at,
+    kind: record.kind,
+    url: record.url,
+    title: record.title,
+    siteName: record.facts?.siteName,
+    author: record.facts?.author,
+    published: record.facts?.published,
+    lang: record.facts?.lang,
+    dir: record.facts?.dir,
+    stillLoading: record.still_loading,
+    textCut: record.text_cut,
+    pictureCount: record.picture_count,
+  });
+  if (!fitsInMessage(begin)) return { tooLarge: true };
+  const markdownBytes = utf8(record.markdown);
+  const listBytes = utf8(JSON.stringify(record.picture_list));
+  if (
+    markdownBytes.length > LIMITS.maxMarkdownBytes ||
+    listBytes.length > LIMITS.maxPictureListBytes
+  ) {
+    return { tooLarge: true };
+  }
+  return {
+    begin,
+    parts: [
+      ...chunkPart(clipId, 'markdown', markdownBytes),
+      ...chunkPart(clipId, 'picture_list', listBytes),
+    ],
+  };
+}
 
 /**
  * Whether Koru's `ready` fixes the clip's destination (D14, TECHNICAL §6).
@@ -163,8 +211,8 @@ export function openAttempt(connect) {
  *   about a clip in Koru.
  * - **No answer** to the `cancel` after `commit`: Koru may have the clip, and
  *   the record stays `cancelling`. The confirmation says *Cancelling…*, with
- *   no buttons, and fades; the panel's row carries it from there. Asking
- *   again on a new port (D19) is Increment 10's.
+ *   no buttons, and fades; the panel's row carries it from there, and
+ *   unsettled.mjs asks again on a new port (D19).
  */
 export async function saveTab(deps, tab) {
   const { store, page, clock, words, identity, log } = deps;
@@ -173,6 +221,8 @@ export async function saveTab(deps, tab) {
   let record = newRecord({ clipId, url: tab.url, title: tab.title ?? '', clickedAt: clock.now() });
   // Written before anything is shown (TECHNICAL §7).
   await store.put(record);
+  // Every contact carries the withdrawn saves checked longest ago (D19).
+  const recheck = await pickRechecks(store).catch(() => []);
 
   // Whether the page is kept on disk: a `captured` write that fails still
   // lets the page be sent from memory, and then it is never said to be kept.
@@ -254,7 +304,7 @@ export async function saveTab(deps, tab) {
         browser: identity.browser,
         purpose: 'save',
         clipId,
-        recheck: [],
+        recheck,
       }),
     );
     const showing = await bounded(
@@ -317,6 +367,11 @@ export async function saveTab(deps, tab) {
       }
     }
     if (hello.kind !== 'ready') attempt.close();
+    if (answer.kind === 'message' && answer.message.type === 'ready') {
+      await applyRechecked(deps, recheck, answer.message.rechecked).catch(() => {
+        log('record_write_failed', { clip_id: clipId, state: 'rechecked' });
+      });
+    }
 
     if (hello.kind === 'saved') {
       await write(toSaved(record, hello.message));
@@ -367,22 +422,6 @@ export async function saveTab(deps, tab) {
 
     // Send: `begin`, the parts, then `commit` (contract §2).
     await write(toSending(record));
-    const begin = buildBegin({
-      clipId,
-      workspaceId: record.destination.workspace_id,
-      clickedAt: record.clicked_at,
-      kind: record.kind,
-      url: record.url,
-      title: record.title,
-      siteName: record.facts.siteName,
-      author: record.facts.author,
-      published: record.facts.published,
-      lang: record.facts.lang,
-      dir: record.facts.dir,
-      stillLoading: record.still_loading,
-      textCut: record.text_cut,
-      pictureCount: record.picture_count,
-    });
     const failBeforeCommit = async (code) => {
       attempt.close();
       await write(
@@ -392,21 +431,8 @@ export async function saveTab(deps, tab) {
       await tell();
       return record;
     };
-    if (!fitsInMessage(begin)) return await failBeforeCommit('too_large');
-    // Counted once more as it leaves: a record over the limits (one written
-    // by an older build, say) is never sent for the helper to refuse.
-    const markdownBytes = utf8(record.markdown);
-    const listBytes = utf8(JSON.stringify(record.picture_list));
-    if (
-      markdownBytes.length > LIMITS.maxMarkdownBytes ||
-      listBytes.length > LIMITS.maxPictureListBytes
-    ) {
-      return await failBeforeCommit('too_large');
-    }
-    const parts = [
-      ...chunkPart(clipId, 'markdown', markdownBytes),
-      ...chunkPart(clipId, 'picture_list', listBytes),
-    ];
+    const { begin, parts, tooLarge } = pageMessages(record);
+    if (tooLarge) return await failBeforeCommit('too_large');
     let sent = attempt.send(begin);
     for (const chunk of parts) sent = sent && attempt.send(chunk);
     if (!sent) return await failBeforeCommit(attempt.ended?.reason ?? 'port_lost');
@@ -443,8 +469,8 @@ export async function saveTab(deps, tab) {
       if (next.kind === 'lost') {
         if (cancelling && !record.commit_sent) return await dropCancelled();
         if (cancelling) {
-          // Koru may have the clip: the record stays `cancelling` (D19 is
-          // Increment 10's).
+          // Koru may have the clip: the record stays `cancelling`, and is
+          // cancelled on a new port (D19, unsettled.mjs).
           log('cancel_unanswered', { clip_id: clipId, code: next.reason });
           break;
         }
@@ -509,8 +535,8 @@ const NOTHING_WITH_KORU = new Set(['reading', 'captured', 'waiting', 'failed_kep
  * - the record is finished: the answer has come, and the confirmation shows
  *   it again. A saved clip is never called cancelled (D16);
  * - Koru may have it (`unconfirmed`, `cancelling`, or `sending` after
- *   `commit`): asking Koru again on a new port (D19) is Increment 10's, and
- *   nothing changes here.
+ *   `commit`): nothing changes here. unsettled.mjs's `cancelFor` asks Koru
+ *   again on a new port (D19) for the first two.
  *
  * Resolves to `asked`, `already` (a second press), `cancelled`, `finished`,
  * `none` (no record), or `later`.

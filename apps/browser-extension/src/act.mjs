@@ -76,7 +76,8 @@ export async function act(deps, { clipId, purpose, tabId }) {
   const answer = await oneAnswer(deps, attempt);
 
   const show = async (view) => {
-    if (!view) return;
+    // From the panel there is no page: the panel words the outcome itself.
+    if (!view || tabId === undefined) return;
     try {
       await page.show(tabId, view);
     } catch {

@@ -4,8 +4,13 @@
 // background, one record per save (TECHNICAL §7). The port is in store.mjs.
 
 const DATABASE = 'koru-web-clip';
-const VERSION = 1;
+// 2 (Increment 10): an index on `state`, so the background can find the
+// unsettled and withdrawn records without reading every kept page. Records
+// are unchanged by the upgrade; a database of version 1 gains the index over
+// the records it already holds.
+const VERSION = 2;
 const RECORDS = 'records';
+const BY_STATE = 'state';
 
 function request(req) {
   return new Promise((resolve, reject) => {
@@ -19,9 +24,10 @@ function open(indexedDB) {
     const req = indexedDB.open(DATABASE, VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(RECORDS)) {
-        db.createObjectStore(RECORDS, { keyPath: 'clip_id' });
-      }
+      const records = db.objectStoreNames.contains(RECORDS)
+        ? req.transaction.objectStore(RECORDS)
+        : db.createObjectStore(RECORDS, { keyPath: 'clip_id' });
+      if (!records.indexNames.contains(BY_STATE)) records.createIndex(BY_STATE, 'state');
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -76,5 +82,21 @@ export class IndexedDbStore {
 
   list() {
     return this.transact('readonly', (records) => records.getAll());
+  }
+
+  /** The records in `states`, read through the index: no other record is read. */
+  async byState(states) {
+    const db = await this.database();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(RECORDS, 'readonly');
+      const index = tx.objectStore(RECORDS).index(BY_STATE);
+      const found = [];
+      for (const state of states) {
+        request(index.getAll(state)).then((records) => found.push(...records), reject);
+      }
+      tx.oncomplete = () => resolve(found);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('transaction aborted'));
+    });
   }
 }

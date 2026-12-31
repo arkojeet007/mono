@@ -1,0 +1,158 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* The Koru panel (design/Panel.dc.html, "Recent saves · a save Koru has not answered"). */
+
+:root {
+  --surface: #ffffff;
+  --border: #e0e0e0;
+  --text: #191919;
+  --dim: #6b6b6b;
+  --accent: #3b6bb5;
+  --notice: #8a5a1e;
+  --ring: #e0e0e0;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #1e1e1e;
+    --border: #333333;
+    --text: #f5f5f5;
+    --dim: #8a8a8a;
+    --accent: #6fa3d8;
+    --notice: #e0b671;
+    --ring: #333333;
+  }
+}
+
+body {
+  margin: 0;
+  width: 340px;
+  background: var(--surface);
+  color: var(--text);
+  font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+h1 {
+  margin: 0;
+  padding: 14px 16px 10px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+li {
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+li:last-child {
+  padding-bottom: 14px;
+}
+
+li svg {
+  flex: none;
+  margin-top: 1px;
+  width: 18px;
+  height: 18px;
+}
+
+.text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.name {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.line,
+.reason {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dim);
+}
+
+.notice {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--notice);
+}
+
+.actions {
+  display: flex;
+  gap: 14px;
+  padding-top: 2px;
+}
+
+.actions button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.actions button:disabled {
+  color: var(--dim);
+  cursor: default;
+}
+
+#empty {
+  margin: 0;
+  padding: 28px 16px 32px;
+  border-top: 1px solid var(--border);
+  color: var(--dim);
+  text-align: center;
+}
+
+#front {
+  padding: 0 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rule {
+  height: 1px;
+  background: var(--border);
+}
+
+button.secondary {
+  align-self: flex-start;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.quiet {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
