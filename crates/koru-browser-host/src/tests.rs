@@ -17,10 +17,12 @@ use std::process::{Command, Stdio};
 
 const ORIGIN: &str = "chrome-extension://ifdpbejdcoifdndadgliliffincnnehc/";
 
-/// An in-memory [`Writer`] that records every write.
+/// An in-memory [`Writer`] that records every write. Every setup's helper
+/// (`koru-clip…`) is there unless `no_helper` says otherwise.
 #[derive(Default)]
 struct Fake {
     present: Vec<Location>,
+    no_helper: bool,
     values: Vec<(Location, Vec<u8>)>,
     writes: Vec<Location>,
     refuse: Vec<Location>,
@@ -49,7 +51,9 @@ impl Fake {
 
 impl Writer for Fake {
     fn exists(&self, at: &Location) -> bool {
-        self.present.contains(at)
+        let helper = matches!(at, Location::File(path)
+            if path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("koru-clip")));
+        (helper && !self.no_helper) || self.present.contains(at)
     }
 
     fn read(&self, at: &Location) -> io::Result<Option<Vec<u8>>> {
@@ -693,6 +697,7 @@ fn restore_on_disk_puts_back_the_earlier_file() {
         asked: true,
         into: Some(into),
     };
+    std::fs::write(&setup.helper, b"").unwrap();
     register(&setup, &mut NativeWriter).unwrap();
     assert_ne!(std::fs::read(&pointer).unwrap(), b"{\"earlier\":true}");
     restore(&setup, &mut NativeWriter).unwrap();
@@ -860,4 +865,32 @@ fn the_registry_writer_writes_reads_and_removes_one_default_value() {
     assert_eq!(writer.read(&at).unwrap(), None);
     // Removing what is not there is not an error.
     writer.write(&at, None).unwrap();
+}
+
+/// A registration names the helper beside the build, so with no helper
+/// nothing is written: on a Mac under the flag, and on Windows. A shipped
+/// channel stops earlier today, at `NoAcceptedOrigins`; this is what holds
+/// once it accepts one and no package carries `koru-clip` (the user's answer
+/// to Q-I12-1, 2027-01-01).
+#[test]
+fn nothing_is_registered_without_the_helper_beside_the_build() {
+    let windows = Setup {
+        platform: Platform::Windows,
+        root: PathBuf::from("/c/Koru"),
+        helper: PathBuf::from("/c/Program Files/Koru/koru-clip.exe"),
+        home: None,
+        ..mac("/unused")
+    };
+    for (setup, browsers) in [
+        (mac("/tmp/root"), mac_browsers()),
+        (windows, windows_browsers()),
+    ] {
+        let mut fake = Fake::with(&browsers);
+        fake.no_helper = true;
+        assert_eq!(register(&setup, &mut fake), Err(Skipped::NoHelper));
+        assert!(fake.writes.is_empty());
+        assert!(!Skipped::NoHelper.is_failure());
+        fake.no_helper = false;
+        assert!(register(&setup, &mut fake).unwrap().written > 0);
+    }
 }

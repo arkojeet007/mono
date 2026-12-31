@@ -222,6 +222,11 @@ pub enum Skipped {
     NotAsked,
     /// This build accepts no extension, so there is nobody to let in.
     NoAcceptedOrigins,
+    /// `koru-clip` is not beside this executable, so a registration would
+    /// name a program that is not there: the browser would start nothing.
+    /// No package carries the helper in slice 1 (the user's answer of
+    /// 2027-01-01, *"Keep it out of slice 1"*).
+    NoHelper,
     /// The root or the helper path is relative, or cannot be written into a
     /// manifest or a launcher safely.
     RootInvalid,
@@ -240,6 +245,7 @@ impl Skipped {
         match self {
             Self::NotAsked => "not_asked",
             Self::NoAcceptedOrigins => "no_accepted_origins",
+            Self::NoHelper => "no_helper",
             Self::RootInvalid => "root_invalid",
             Self::IntoInvalid => "into_invalid",
             Self::IntoNotOnWindows => "into_not_on_windows",
@@ -578,8 +584,16 @@ impl Report {
 ///
 /// A pointer whose earlier value could not be kept is not written: a
 /// registration that could not be undone is not made.
+///
+/// **Only when the helper is there.** A registration names `koru-clip` beside
+/// this executable, so without it nothing is written, on every platform and in
+/// either form.
 pub fn register(setup: &Setup, writer: &mut impl Writer) -> Result<Report, Skipped> {
-    Ok(write_entries(&entries(setup)?, &setup.root, writer))
+    let entries = entries(setup)?;
+    if !writer.exists(&Location::File(setup.helper.clone())) {
+        return Err(Skipped::NoHelper);
+    }
+    Ok(write_entries(&entries, &setup.root, writer))
 }
 
 fn write_entries(entries: &Entries, root: &Path, writer: &mut impl Writer) -> Report {
