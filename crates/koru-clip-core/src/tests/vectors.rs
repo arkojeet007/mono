@@ -6,7 +6,8 @@
 use serde_json::Value;
 
 use crate::assembly::{
-    self, Assembly, MAX_ADDRESS_BYTES, MAX_CHUNK_PAYLOAD_BYTES, MAX_MARKDOWN_BYTES, MAX_PICTURES,
+    self, Assembly, MAX_ADDRESS_BYTES, MAX_CHUNK_PAYLOAD_BYTES, MAX_MARKDOWN_BYTES,
+    MAX_PICTURE_LIST_BYTES, MAX_PICTURES,
 };
 use crate::contract::{self, Code, Commit, FromExtension, MAX_RECHECK};
 use crate::frame::{self, FrameError, MAX_MESSAGE_BYTES};
@@ -141,6 +142,7 @@ fn the_limits_are_the_contracts() {
     assert_eq!(limit("max_markdown_bytes"), MAX_MARKDOWN_BYTES);
     assert_eq!(limit("max_pictures"), MAX_PICTURES as usize);
     assert_eq!(limit("max_address_bytes"), MAX_ADDRESS_BYTES);
+    assert_eq!(limit("max_picture_list_bytes"), MAX_PICTURE_LIST_BYTES);
     assert_eq!(limit("max_recheck"), MAX_RECHECK);
     // A full chunk, base64 and all, fits one message with room to spare.
     let full = contract::Chunk {

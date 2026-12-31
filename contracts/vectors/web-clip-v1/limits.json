@@ -1,0 +1,230 @@
+{
+  "vectors": "web-clip-v1/limits",
+  "source": "contracts/web-clip-v1.md §3; TECHNICAL §6, Limits are counted as bytes arrive",
+  "note": "Pages at the limits are too large to keep as files, so each case is a recipe: a page is its segments in order, each `text` written `times` times, and a picture list is its `count` pictures with addresses made as `address` says. The extension's tests and the helper's tests make the same bytes from the same recipe (checked by `fnv1a64`, FNV-1a over the UTF-8 bytes, as 16 hex digits) and must arrive at the numbers in `expect`: where the extension cuts, what it stores and sends, and what the helper accepts.",
+  "markdown": [
+    {
+      "case": "L1",
+      "about": "Multibyte text across the limit: cut at the end of the last block that fits",
+      "segments": [
+        {
+          "text": "# Limits\n\n",
+          "times": 1
+        },
+        {
+          "text": "€",
+          "times": 2000000
+        },
+        {
+          "text": "\n\n",
+          "times": 1
+        },
+        {
+          "text": "€",
+          "times": 1000000
+        },
+        {
+          "text": "\n",
+          "times": 1
+        }
+      ],
+      "expect": {
+        "bytes": 9000013,
+        "fnv1a64": "1010c7fccec26f20",
+        "cut": true,
+        "kept_bytes": 6000011,
+        "kept_fnv1a64": "c47d97cb9c7821e4",
+        "helper_whole": "too_large"
+      }
+    },
+    {
+      "case": "L2",
+      "about": "One block alone over the limit, in a three-byte character: cut at the last whole character",
+      "segments": [
+        {
+          "text": "€",
+          "times": 3000000
+        }
+      ],
+      "expect": {
+        "bytes": 9000000,
+        "fnv1a64": "e4e2359ab02c1f25",
+        "cut": true,
+        "kept_bytes": 8388606,
+        "kept_fnv1a64": "2bc2f362271c3045",
+        "helper_whole": "too_large"
+      }
+    },
+    {
+      "case": "L3",
+      "about": "A fenced code block with blank lines in it straddles the limit: cut before the fence, never inside it",
+      "segments": [
+        {
+          "text": "# Code\n\n",
+          "times": 1
+        },
+        {
+          "text": "intro ",
+          "times": 1000
+        },
+        {
+          "text": "\n\n```\n",
+          "times": 1
+        },
+        {
+          "text": "let x = 1;\n\n",
+          "times": 800000
+        },
+        {
+          "text": "```\n\nafter\n",
+          "times": 1
+        }
+      ],
+      "expect": {
+        "bytes": 9606025,
+        "fnv1a64": "d92c18ed06972863",
+        "cut": true,
+        "kept_bytes": 6009,
+        "kept_fnv1a64": "a9b6637188d11f43",
+        "helper_whole": "too_large"
+      }
+    },
+    {
+      "case": "L4",
+      "about": "A table straddles the limit: cut before the table, never inside it",
+      "segments": [
+        {
+          "text": "# Table\n\n",
+          "times": 1
+        },
+        {
+          "text": "para ",
+          "times": 1000
+        },
+        {
+          "text": "\n\n| a | b |\n| --- | --- |\n",
+          "times": 1
+        },
+        {
+          "text": "| 1 | 2 |\n",
+          "times": 900000
+        },
+        {
+          "text": "\nafter\n",
+          "times": 1
+        }
+      ],
+      "expect": {
+        "bytes": 9005042,
+        "fnv1a64": "8c85abc3c97fd815",
+        "cut": true,
+        "kept_bytes": 5010,
+        "kept_fnv1a64": "07d0a68144f8cfac",
+        "helper_whole": "too_large"
+      }
+    },
+    {
+      "case": "L5",
+      "about": "Exactly 8 MiB: kept whole by the extension and accepted by the helper",
+      "segments": [
+        {
+          "text": "a",
+          "times": 8388607
+        },
+        {
+          "text": "\n",
+          "times": 1
+        }
+      ],
+      "expect": {
+        "bytes": 8388608,
+        "fnv1a64": "799da7805ea1f544",
+        "cut": false,
+        "kept_bytes": 8388608,
+        "kept_fnv1a64": "799da7805ea1f544",
+        "helper_whole": "accepted"
+      }
+    },
+    {
+      "case": "L6",
+      "about": "One byte over 8 MiB, ending in a multibyte character in the middle of a block: cut at a block's end",
+      "segments": [
+        {
+          "text": "# T\n\n",
+          "times": 1
+        },
+        {
+          "text": "b",
+          "times": 1000
+        },
+        {
+          "text": "\n\n",
+          "times": 1
+        },
+        {
+          "text": "c",
+          "times": 8387599
+        },
+        {
+          "text": "€",
+          "times": 1
+        }
+      ],
+      "expect": {
+        "bytes": 8388609,
+        "fnv1a64": "d32e12577bf252bf",
+        "cut": true,
+        "kept_bytes": 1006,
+        "kept_fnv1a64": "5402074e278e3d70",
+        "helper_whole": "too_large"
+      }
+    }
+  ],
+  "picture_lists": [
+    {
+      "case": "P1",
+      "about": "230 pictures, every tenth held as data: 200 entries listed, whose addresses total more than 512 KiB, the last at index 221; the list crosses chunks",
+      "count": 230,
+      "address": {
+        "bytes": 3000,
+        "data_every": 10
+      },
+      "expect": {
+        "listed": 200,
+        "last_listed": 221,
+        "left_out": [
+          222,
+          223,
+          224,
+          225,
+          226,
+          227,
+          228,
+          229
+        ],
+        "unlisted": 30,
+        "list_bytes": 607502,
+        "list_chunks": 3,
+        "helper_listed": 200
+      }
+    },
+    {
+      "case": "P2",
+      "about": "200 pictures at the longest address carried: the list stays within 2 MiB",
+      "count": 200,
+      "address": {
+        "bytes": 8192,
+        "data_every": 0
+      },
+      "expect": {
+        "listed": 200,
+        "last_listed": 199,
+        "left_out": [],
+        "unlisted": 0,
+        "list_bytes": 1645891,
+        "list_chunks": 7,
+        "helper_listed": 200
+      }
+    }
+  ]
+}

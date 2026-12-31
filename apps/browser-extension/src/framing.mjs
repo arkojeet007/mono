@@ -16,6 +16,9 @@ export const LIMITS = Object.freeze({
   maxClipBytes: 256 * 1024 * 1024,
   maxPictures: 200,
   maxAddressBytes: 8 * 1024,
+  // The picture list's own bound: 200 entries of the longest address, with
+  // their fields (contract §3).
+  maxPictureListBytes: 2 * 1024 * 1024,
   maxRecheck: 20,
 });
 

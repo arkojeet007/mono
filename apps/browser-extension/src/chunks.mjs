@@ -104,6 +104,9 @@ export class Reassembly {
     if (message.part === 'markdown' && state.bytes > LIMITS.maxMarkdownBytes) {
       return { ok: false, code: 'too_large', why: 'Markdown over 8 MiB' };
     }
+    if (message.part === 'picture_list' && state.bytes > LIMITS.maxPictureListBytes) {
+      return { ok: false, code: 'too_large', why: 'a picture list over 2 MiB' };
+    }
     state.pieces.push(bytes);
     state.next += 1;
     if (message.last) {
@@ -120,7 +123,8 @@ export class Reassembly {
         try {
           const list = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(all));
           if (!Array.isArray(list)) return refuse('a picture list that is not an array');
-          this.pictures = list;
+          // Past 200 entries the list stops being read; the rest count missing.
+          this.pictures = list.slice(0, LIMITS.maxPictures);
         } catch {
           return refuse('a picture list that is not JSON');
         }

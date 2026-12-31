@@ -148,8 +148,12 @@ fn picture_list(bytes: &[u8], picture_count: u32) -> Result<BTreeMap<u32, Listed
             return Err(Code::Protocol);
         }
         previous = Some(entry.index);
-        if entry.index < MAX_PICTURES {
-            listed.insert(entry.index, entry);
+        listed.insert(entry.index, entry);
+        // The list stops being read after 200 entries, whatever their
+        // indexes (contract §3): the rest count missing. The extension lists
+        // only addresses it can carry, so an entry's index may be past 199.
+        if listed.len() == MAX_PICTURES as usize {
+            break;
         }
     }
     Ok(listed)

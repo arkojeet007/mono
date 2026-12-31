@@ -213,6 +213,7 @@ describe('framing.json', () => {
         max_clip_bytes: LIMITS.maxClipBytes,
         max_pictures: LIMITS.maxPictures,
         max_address_bytes: LIMITS.maxAddressBytes,
+        max_picture_list_bytes: LIMITS.maxPictureListBytes,
         max_recheck: LIMITS.maxRecheck,
       },
       framing.limits,
