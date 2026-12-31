@@ -378,6 +378,16 @@ set an absolute `KORU_ROOT` ending in `target/plan10-test-root` first. It create
 one named temporary child, uses the real Store apply/flush port and reopens
 the files; no running Store or default installation is discovered.
 
+The web clipper's publication has its own persistence proofs, run apart from
+`cloud_restart` and never in the same command:
+`cargo test -p koru-store-sqlite --features disk-tests --lib web_clip`, with
+`KORU_ROOT` set first to an absolute path ending in `target/web-clip-test-root`
+(any absolute folder named `target` will do, for example one under
+`.dev-data/`). The in-memory `web_clip` tests run in the ordinary suite; the
+feature adds the restart proof (an interrupted first write finished after a
+reopen, two checkpoints and eight days) and the cost measurement, each under a
+named temporary child of that root.
+
 Two rules that are easy to break by accident:
 
 - **Tests must not touch disk** — with four deliberate exceptions, each under
