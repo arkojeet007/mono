@@ -85,6 +85,7 @@ Generated from the route catalog. Do not edit.
 - GET `/v1/documents/{id}/outline` — The document's headings, from the read model, without opening it (Public)
 - POST `/v1/workspaces/{id}/documents` — Register a new document in the workspace (Public)
 - POST `/v1/workspaces/{id}/documents/import` — Register many imported documents as one change to the workspace (Public)
+- POST `/v1/workspaces/{id}/documents/{document}/trash` — Move one listed document to Trash, as deleting it in Koru does (`document-trash-v1`) (Public)
 - POST `/v1/workspaces/{id}/documents/{document}/note` — The one note a file carries, creating it when it has none (Public)
 - POST `/v1/workspaces/{id}/transfer` — Move a document and its explore subtree into another workspace (Public)
 - POST `/v1/internal/workspaces/{id}/documents/seeded` — Plant opaque document content before publishing its manifest entry (Internal)

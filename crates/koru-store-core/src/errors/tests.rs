@@ -9,8 +9,9 @@ fn every_code_is_in_all() {
     // code missing from it is a code no client is told about. There is no
     // reflection over enum variants in Rust, so this is the guard: add a
     // variant, forget `ALL`, and the count assertion below fails.
-    // Includes the reader's blob_not_here and three directory binding errors.
-    assert_eq!(Code::ALL.len(), 58, "a new Code was not added to Code::ALL");
+    // Includes the reader's blob_not_here and three directory binding errors,
+    // and the Trash route's document_in_trash and document_removed.
+    assert_eq!(Code::ALL.len(), 60, "a new Code was not added to Code::ALL");
 }
 
 #[test]

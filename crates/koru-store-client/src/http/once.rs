@@ -23,7 +23,7 @@
 use std::time::Instant;
 
 use koru_store_core::errors::{Error, Result};
-use koru_store_core::ids::WorkspaceId;
+use koru_store_core::ids::{DocumentId, WorkspaceId};
 use koru_store_wire::{ImportDocuments, ImportedDocuments};
 
 use super::{Client, Current, Discovery, PublicFailure};
@@ -84,6 +84,32 @@ impl Client {
         )
     }
 
+    /// **One listed page to Trash, sent once**
+    /// (`POST /v1/workspaces/{id}/documents/{document}/trash`,
+    /// `document-trash-v1`) to the pinned endpoint by the pinned deadline: the
+    /// web clipper's Undo, which must act in the Store it read. A refusal
+    /// (`document_in_trash`, `document_removed`, ...) comes back as
+    /// [`OnceError::Refused`].
+    pub fn trash_document_once(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        pin: Pin,
+        renew_by: Option<RenewBy<'_>>,
+    ) -> std::result::Result<(), OnceError> {
+        self.post_once(
+            &format!(
+                "/v1/workspaces/{}/documents/{}/trash",
+                workspace.to_storage(),
+                document.to_storage()
+            ),
+            &[],
+            pin,
+            renew_by,
+            |client, response| client.answer_empty(response),
+        )
+    }
+
     /// `POST` `body` to `path`, **at most once, to `pin.port`, by
     /// `pin.deadline`**. `renew_by` renews a due or rejected credential within
     /// the deadline; without one, the credential held is used as it is and a
@@ -101,28 +127,42 @@ impl Client {
                 format!("could not encode the request: {error}"),
             )))
         })?;
+        self.post_once(path, &body, pin, renew_by, |client, response| {
+            client.answer(response)
+        })
+    }
+
+    /// The one send, with its renewals, read by `read`.
+    fn post_once<T>(
+        &self,
+        path: &str,
+        body: &[u8],
+        pin: Pin,
+        renew_by: Option<RenewBy<'_>>,
+        read: impl Fn(&Self, reqwest::blocking::Response) -> std::result::Result<T, OnceError>,
+    ) -> std::result::Result<T, OnceError> {
         if self.credential_due()
             && let Some(renew_by) = renew_by
         {
             self.renew_by(renew_by, pin.deadline, None)?;
         }
         let endpoint = self.endpoint();
-        let response = match self.send_pinned(path, &body, &endpoint, pin)? {
+        let response = match self.send_pinned(path, body, &endpoint, pin)? {
             response if response.status() == reqwest::StatusCode::UNAUTHORIZED => {
                 // A rejected credential was not acted on: authentication runs
                 // before every handler. Renewed, the request may go once more.
                 let Some(renew_by) = renew_by else {
-                    return self.answer(response);
+                    return read(self, response);
                 };
                 let renewed = self.renew_by(renew_by, pin.deadline, Some(&endpoint.token))?;
                 if renewed.token == endpoint.token {
-                    return self.answer(response);
+                    return read(self, response);
                 }
-                self.send_pinned(path, &body, &renewed, pin)?
+                self.send_pinned(path, body, &renewed, pin)?
             }
             response => response,
         };
-        self.answer(response)
+        read(self, response)
     }
 
     fn credential_due(&self) -> bool {
@@ -191,6 +231,18 @@ impl Client {
                     OnceError::MayHaveBeenSent(error)
                 }
             })
+    }
+
+    /// An answer with no body to read: success, or the Store's refusal.
+    fn answer_empty(
+        &self,
+        response: reqwest::blocking::Response,
+    ) -> std::result::Result<(), OnceError> {
+        match self.check_public(response) {
+            Ok(_) => Ok(()),
+            Err(super::PublicError::Failure(failure)) => Err(OnceError::Refused(Box::new(failure))),
+            Err(super::PublicError::Transport(error)) => Err(OnceError::MayHaveBeenSent(error)),
+        }
     }
 
     fn answer<T: serde::de::DeserializeOwned>(

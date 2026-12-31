@@ -169,6 +169,10 @@ pub const CAPABILITIES: &[&str] = &[
     // clipper's helper asks for this before it publishes; an older Store
     // would ignore the field and store half a pair.
     "documents-import-together-v1",
+    // `POST /v1/workspaces/{id}/documents/{document}/trash`: one listed page
+    // to Trash, answering `document_in_trash` or `document_removed` when
+    // there is nothing to do. The web clipper's Undo asks for this first.
+    "document-trash-v1",
     "seeded-document-create-v1",
     "profile-editing",
     "profile-units-v1",

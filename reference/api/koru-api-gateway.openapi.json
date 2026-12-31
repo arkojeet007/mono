@@ -60265,6 +60265,62 @@
         "summary": "The one note a file carries, creating it when it has none"
       }
     },
+    "/v1/workspaces/{id}/documents/{document}/trash": {
+      "post": {
+        "description": "nothing (`null`) once the document is in Trash. A document already in Trash, by its own deletion or an ancestor's, answers `document_in_trash`; one this workspace's list once held and no longer does, or that a purge event names, answers `document_removed`; one it never held answers `document_not_found`. None of them changes anything. Earlier accepted changes to the list are written first, and open windows are sent them with this one",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "document",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "nothing (`null`) once the document is in Trash. A document already in Trash, by its own deletion or an ancestor's, answers `document_in_trash`; one this workspace's list once held and no longer does, or that a purge event names, answers `document_removed`; one it never held answers `document_not_found`. None of them changes anything. Earlier accepted changes to the list are written first, and open windows are sent them with this one"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "edit_documents"
+            ]
+          }
+        ],
+        "summary": "Move one listed document to Trash, as deleting it in Koru does (`document-trash-v1`)"
+      }
+    },
     "/v1/workspaces/{id}/export": {
       "post": {
         "description": "application/octet-stream — manifest, a snapshot per document, then the blobs. A POST because it is work; it changes nothing",

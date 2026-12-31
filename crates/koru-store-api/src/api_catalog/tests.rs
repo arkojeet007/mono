@@ -402,9 +402,11 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // Device-local directory bindings add three scoped operations over two internal paths.
     // The Library's previews and times are two public rows over two paths.
     // What Bots and agents may do in an attached folder is one more internal
-    // row over one more path.
-    assert_eq!(ROUTES.len(), 146, "a row was added or removed");
-    assert_eq!(paths.len(), 121, "a path was added or removed");
+    // row over one more path. Putting one listed document in Trash
+    // (`…/documents/{document}/trash`) is one more public row over one more
+    // path.
+    assert_eq!(ROUTES.len(), 147, "a row was added or removed");
+    assert_eq!(paths.len(), 122, "a path was added or removed");
 }
 
 #[test]

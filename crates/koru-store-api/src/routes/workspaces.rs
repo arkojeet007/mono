@@ -1047,6 +1047,34 @@ pub async fn import_documents(
     Ok(Json(ImportedDocuments { documents }))
 }
 
+/// Move one listed document to Trash (`document-trash-v1`; the web clipper's
+/// Undo, `docs/features/web-clipper/TECHNICAL.final.md` §10 "Trash").
+///
+/// The Store writes the list's earlier changes first and answers
+/// `document_in_trash`, `document_removed` or `document_not_found` from the
+/// written list. The room gets any earlier change that write drained, with
+/// the deletion when it was made, so an open window sees the page leave.
+pub async fn trash_document(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path((workspace, document)): Path<(String, String)>,
+) -> ApiResult<Json<()>> {
+    caller.require(Scope::EditDocuments)?;
+    let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
+    let document = DocumentId::parse(&document).ok_or_else(invalid_id)?;
+    // Who, as Trash shows it: a window records the person's name, and a
+    // token's label is not one, so nothing is recorded (as the phone does).
+    let answer = lock(&state)?.trash_listed_document(workspace, document, now(), None)?;
+    // Whatever the answer: earlier changes this call wrote reach open
+    // windows now, or no later message would carry them.
+    if !answer.room.is_empty() {
+        state.broadcast_manifest(workspace, answer.room);
+        state.notify_replication();
+    }
+    answer.outcome?;
+    Ok(Json(()))
+}
+
 /// The one note a file carries, creating it when it has none.
 ///
 /// Idempotent, like the store call it wraps: the answer to "open this file's

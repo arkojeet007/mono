@@ -604,6 +604,28 @@ impl Client {
             .import_documents_once(workspace, body, pin, renew_by)
     }
 
+    /// **One listed page to Trash, sent at most once, to `pin.port`, by
+    /// `pin.deadline`** (web clipper Undo, TECHNICAL §10 "Trash"), with the
+    /// same renewal as [`Self::import_documents_once`].
+    pub fn trash_document_once(
+        &self,
+        workspace: koru_store_core::ids::WorkspaceId,
+        document: koru_store_core::ids::DocumentId,
+        pin: koru_store_client::Pin,
+    ) -> std::result::Result<(), koru_store_client::OnceError> {
+        let session = self
+            .gateway
+            .as_ref()
+            .filter(|session| session.renewal_by.is_some());
+        let renew = |deadline| store_discovery(&session.expect("checked").refresh_by(deadline)?);
+        let renew_by: Option<koru_store_client::RenewBy<'_>> = match session {
+            Some(_) => Some(&renew),
+            None => None,
+        };
+        self.store
+            .trash_document_once(workspace, document, pin, renew_by)
+    }
+
     pub fn store(&self) -> StoreClient<'_> {
         StoreClient { client: self }
     }

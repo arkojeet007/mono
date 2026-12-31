@@ -438,3 +438,5 @@ async fn an_interrupted_save_retried_with_other_text_keeps_the_first() {
     assert!(seq.is_some());
     assert_eq!(text_of(&bytes), "first");
 }
+
+mod trash;

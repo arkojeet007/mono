@@ -1139,6 +1139,17 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "POST",
         audience: Audience::Public,
+        path: "/v1/workspaces/{id}/documents/{document}/trash",
+        handler: || post(routes::workspaces::trash_document),
+        request: None,
+        response: None,
+        scope: Some(Scope::EditDocuments),
+        summary: "Move one listed document to Trash, as deleting it in Koru does (`document-trash-v1`)",
+        returns: "nothing (`null`) once the document is in Trash. A document already in Trash, by its own deletion or an ancestor's, answers `document_in_trash`; one this workspace's list once held and no longer does, or that a purge event names, answers `document_removed`; one it never held answers `document_not_found`. None of them changes anything. Earlier accepted changes to the list are written first, and open windows are sent them with this one",
+    },
+    Route {
+        method: "POST",
+        audience: Audience::Public,
         path: "/v1/workspaces/{id}/documents/{document}/note",
         handler: || post(routes::workspaces::ensure_file_note),
         request: None,

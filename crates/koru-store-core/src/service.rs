@@ -69,7 +69,9 @@ use crate::text::Locale;
 mod account_live;
 mod availability;
 mod batch_import;
+mod trash_route;
 pub use batch_import::BatchImportMode;
+pub use trash_route::TrashAnswer;
 mod directory_roots;
 mod document_release;
 mod document_removals;
@@ -3027,6 +3029,21 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         let durable_before = self.durable_manifest_version(workspace);
         self.flush_workspace_manifest(workspace, at)
             .map_err(batch_import::earlier_list_changes_failed)?;
+        self.trash_flushed(workspace, document, at, by, durable_before)
+    }
+
+    /// [`Self::trash_document_entry`] after its first write: put `document`
+    /// in Trash on a list whose earlier changes are already durable, and
+    /// return the room's bytes from `durable_before` (the list's durable
+    /// version before that write).
+    fn trash_flushed(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        at: Timestamp,
+        by: Option<&str>,
+        durable_before: Option<loro::VersionVector>,
+    ) -> Result<Vec<u8>> {
         self.ensure_open(workspace)?;
         let open = self.open.get_mut(&workspace).expect("just opened");
         let before = open.manifest.version();

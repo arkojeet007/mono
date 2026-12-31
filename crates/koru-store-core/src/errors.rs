@@ -54,6 +54,15 @@ pub enum Code {
     WorkspaceExists,
     ProfileExists,
     DocumentExists,
+    /// **The page is already in Trash**, by its own stamp or an ancestor's
+    /// (the web clipper's Trash route, D39). Its own code, not a bad request:
+    /// a caller asking to put a page in Trash learns it is already there,
+    /// which for Undo means the work is done.
+    DocumentInTrash,
+    /// **This workspace's list once held the page and no longer does,** or a
+    /// purge event names it: removed, or moved away. Its own code so a caller
+    /// can tell it from an id this workspace never had (`document_not_found`).
+    DocumentRemoved,
     IdempotencyConflict,
     DirectoryRootsChanged,
     DirectoryRootOverlap,
@@ -192,6 +201,8 @@ impl Code {
             Self::WorkspaceExists => "workspace_exists",
             Self::ProfileExists => "profile_exists",
             Self::DocumentExists => "document_exists",
+            Self::DocumentInTrash => "document_in_trash",
+            Self::DocumentRemoved => "document_removed",
             Self::IdempotencyConflict => "idempotency_conflict",
             Self::DirectoryRootsChanged => "directory_roots_changed",
             Self::DirectoryRootOverlap => "directory_root_overlap",
@@ -292,6 +303,8 @@ impl Code {
         Self::BlobChecksumMismatch,
         Self::CrdtRejected,
         Self::Internal,
+        Self::DocumentInTrash,
+        Self::DocumentRemoved,
     ];
 
     /// What kind of failure this is, in transport-neutral terms.
@@ -324,6 +337,8 @@ impl Code {
             Self::WorkspaceExists
             | Self::ProfileExists
             | Self::DocumentExists
+            | Self::DocumentInTrash
+            | Self::DocumentRemoved
             | Self::IdempotencyConflict
             | Self::DirectoryRootsChanged
             | Self::DirectoryRootOverlap

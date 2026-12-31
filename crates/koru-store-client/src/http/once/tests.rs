@@ -22,6 +22,8 @@ enum Reply {
     Hangs,
     /// Read the request whole, then answer nothing for this long.
     Stalls(Duration),
+    /// The Trash route's refusal for a page already in Trash.
+    InTrash,
 }
 
 struct Gateway {
@@ -81,6 +83,10 @@ fn gateway(replies: Vec<Reply>) -> Gateway {
                 Reply::Unauthorized => (
                     "401 Unauthorized",
                     r#"{"code":"unauthorized","message":"rejected"}"#,
+                ),
+                Reply::InTrash => (
+                    "409 Conflict",
+                    r#"{"code":"document_in_trash","message":"the page is already in Trash"}"#,
                 ),
                 Reply::Hangs => continue,
                 Reply::Stalls(wait) => {
@@ -315,4 +321,57 @@ fn a_pin_that_is_not_the_endpoint_sends_nothing() {
     ));
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!((only.bodies(), other.bodies()), (0, 0));
+}
+
+/// Undo's call (Increment 6): the same pinned send, and an answer with
+/// nothing to read.
+mod trash {
+    use super::*;
+    use koru_store_core::ids::{DocumentId, WorkspaceId};
+
+    fn trash(client: &Client, pin: Pin) -> Result<(), OnceError> {
+        client.trash_document_once(WorkspaceId::new(), DocumentId::new(), pin, None)
+    }
+
+    #[test]
+    fn done_is_done() {
+        let only = gateway(vec![Reply::Ok]);
+        let client = Client::new(discovery(only.port, "token", i64::MAX));
+        assert!(trash(&client, pin(only.port, BUDGET)).is_ok());
+        assert_eq!(only.bodies(), 1);
+    }
+
+    #[test]
+    fn a_refusal_carries_its_code() {
+        let only = gateway(vec![Reply::InTrash]);
+        let client = Client::new(discovery(only.port, "token", i64::MAX));
+        match trash(&client, pin(only.port, BUDGET)) {
+            Err(OnceError::Refused(failure)) => assert_eq!(failure.code, "document_in_trash"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn another_endpoint_is_sent_nothing() {
+        let only = gateway(vec![Reply::Ok]);
+        let client = Client::new(discovery(only.port, "token", i64::MAX));
+        let outcome = trash(&client, pin(only.port.wrapping_add(1), BUDGET));
+        assert!(matches!(
+            outcome,
+            Err(OnceError::Unsent(Unsent::EndpointMoved))
+        ));
+        assert_eq!(only.bodies(), 0);
+    }
+
+    #[test]
+    fn no_answer_may_have_been_sent_and_is_not_sent_again() {
+        let only = gateway(vec![Reply::Hangs]);
+        let client = Client::new(discovery(only.port, "token", i64::MAX));
+        assert!(matches!(
+            trash(&client, pin(only.port, BUDGET)),
+            Err(OnceError::MayHaveBeenSent(_))
+        ));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(only.bodies(), 1);
+    }
 }
