@@ -38,16 +38,20 @@ import {
 export const SAVE_DEADLINE_MS = 90_000;
 
 /**
- * Whether Koru's `ready` fixes the clip's destination (D14), and which.
+ * Whether Koru's `ready` fixes the clip's destination (D14, TECHNICAL §6).
  *
- * **The seam for Increment 11.** There, the destination is fixed only if
- * `ready.settled_for_ms` is longer than the time since the click, taken as the
- * larger of the steady measure (`timing.steadyNow - timing.clickSteady`) and
- * the wall-clock one (`timing.now - timing.clickedAt`); otherwise this returns
- * null, nothing is sent, and the panel names the workspace and asks.
- * Increment 1 accepts Koru's answer as it is.
+ * Only if the workspace Koru names has been the answer for longer than the
+ * time since the click. That time is the larger of two measures: the steady
+ * one (`timing.steadyNow - timing.clickSteady`), which a moved clock cannot
+ * shorten, and the wall-clock one (`timing.now - timing.clickedAt`). Without
+ * the steady measure (the background restarted since the click) nothing is
+ * fixed. Otherwise this returns null: nothing is sent, and the clip waits for
+ * the panel to name the workspace and ask (Increment 11).
  */
-export function destinationFromReady(ready, _timing) {
+export function destinationFromReady(ready, timing) {
+  if (!Number.isFinite(timing.clickSteady) || !Number.isFinite(timing.steadyNow)) return null;
+  const sinceClick = Math.max(timing.steadyNow - timing.clickSteady, timing.now - timing.clickedAt, 0);
+  if (!(ready.settled_for_ms > sinceClick)) return null;
   return {
     workspaceId: ready.workspace.id,
     workspaceName: ready.workspace.name,
@@ -227,8 +231,19 @@ export async function saveTab(deps, tab) {
           now: clock.now(),
           steadyNow: clock.steady(),
         });
-        await write(withDestination(record, destination));
-        hello = { kind: 'ready' };
+        if (destination) {
+          await write(withDestination(record, destination));
+          hello = { kind: 'ready' };
+        } else {
+          hello = {
+            kind: 'in_doubt',
+            proposed: {
+              workspace_id: m.workspace.id,
+              workspace_name: m.workspace.name,
+              koru_store: m.koru_store,
+            },
+          };
+        }
       } else if (m.type === 'ready') {
         hello = { kind: 'needs_setup' };
       } else if (m.type === 'error') {
@@ -268,6 +283,12 @@ export async function saveTab(deps, tab) {
     if (hello.kind !== 'ready') {
       if (hello.kind === 'needs_setup' && kept) {
         await write(toWaiting(record, { reason: 'needs_setup' }));
+      } else if (hello.kind === 'in_doubt' && kept) {
+        await write(toWaiting(record, { reason: 'destination', proposed: hello.proposed }));
+        log('not_sent', { clip_id: clipId, code: 'destination' });
+        // Nothing to say on the page: the panel asks (Increment 11).
+        await page.hide(tab.id).catch(() => {});
+        return record;
       } else if (hello.code === 'not_on_computer' || !kept) {
         await write(toNothingKept(record, { reason: hello.code ?? hello.kind }));
       } else {

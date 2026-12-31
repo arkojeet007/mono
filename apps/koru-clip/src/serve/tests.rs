@@ -32,12 +32,41 @@ fn hello(extra: serde_json::Value) -> serde_json::Value {
     hello
 }
 
+/// `serve`, with a start that fails as a build with no Agent beside it
+/// would: no test ever starts a real Agent.
 fn run(root: Option<&Root>, input: &[serde_json::Value]) -> (End, Vec<FromHelper>) {
+    run_starting(root, input, || {
+        Err(koru_store_core::errors::Error::new(
+            koru_store_core::Code::StoreUnreachable,
+            "no Agent in a test",
+        ))
+    })
+}
+
+fn run_starting(
+    root: Option<&Root>,
+    input: &[serde_json::Value],
+    start: impl FnOnce() -> koru_store_core::errors::Result<()>,
+) -> (End, Vec<FromHelper>) {
     let input = framed(input);
     let mut written = Vec::new();
-    let end = serve(root, &mut input.as_slice(), &mut written);
+    let end = serve_reaching(
+        root,
+        |root, deadline| {
+            koru_api_client::Client::ensure_by_starting(
+                koru_channel::segment(),
+                root,
+                deadline,
+                start,
+            )
+        },
+        &mut input.as_slice(),
+        &mut written,
+    );
     (end, answers(&written))
 }
+
+mod cold;
 
 #[test]
 fn a_missing_root_is_koru_unavailable_and_nothing_else_is_tried() {

@@ -62,6 +62,16 @@ const page = {
     });
   },
 
+  /** Takes the confirmation off the page, if it is there. */
+  async hide(tabId) {
+    await run(tabId, {
+      func: () => {
+        /* global koruConfirmation */
+        if (typeof koruConfirmation !== 'undefined') koruConfirmation.hide();
+      },
+    });
+  },
+
   /** The page script's reading of the page (page/capture.js). */
   async capture(tabId) {
     const present = await run(tabId, {

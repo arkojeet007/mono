@@ -14,8 +14,9 @@
 //! - **A `hello` with `purpose`** (Open in Koru, Undo) is looked up the same
 //!   way and answered once from the action column ([`clip::act`]).
 //!
-//! What later increments add is marked where it goes: a Koru that is not
-//! running (7), and Cancel after the send (9). Nothing this helper cannot
+//! **A Koru that is not running is started** for the root this helper
+//! serves, within the same 15 seconds (R11, D41). What a later increment adds
+//! is marked where it goes: Cancel after the send (9). Nothing this helper cannot
 //! prove is ever answered **Saved**.
 
 use std::io::{Read, Write};
@@ -91,6 +92,28 @@ fn next(reader: &mut impl Read) -> Result<Option<FromExtension>, Code> {
 /// Serve one port. `root` is `None` when the root is missing or invalid:
 /// the browser is answered `koru_unavailable` and nothing else is tried.
 pub fn serve(root: Option<&Root>, reader: &mut impl Read, writer: &mut impl Write) -> End {
+    serve_reaching(
+        root,
+        |root, deadline| {
+            koru_api_client::Client::ensure_by(koru_channel::segment(), root, deadline)
+        },
+        reader,
+        writer,
+    )
+}
+
+/// [`serve`], reaching Koru through `reach`: the root's gateway by the
+/// deadline, starting that root's Agent when nothing answers. Tests give a
+/// `reach` that never starts a real one.
+pub fn serve_reaching(
+    root: Option<&Root>,
+    reach: impl FnOnce(
+        Option<&std::path::Path>,
+        Instant,
+    ) -> koru_store_core::errors::Result<koru_api_client::Client>,
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+) -> End {
     let hello = match next(reader) {
         Ok(Some(FromExtension::Hello(hello))) => hello,
         Ok(Some(_)) | Err(_) => return fail(writer, None, Code::Protocol),
@@ -103,9 +126,18 @@ pub fn serve(root: Option<&Root>, reader: &mut impl Read, writer: &mut impl Writ
     let Some(root) = root else {
         return fail(writer, clip_id, Code::KoruUnavailable);
     };
+    // One budget for all of it (R11): the gateway, starting this root's
+    // Agent if Koru is not running, its readiness, and `ClipTarget`.
     let deadline = Instant::now() + REACH_KORU;
+    let client = match reach(root.explicit_path(), deadline) {
+        Ok(client) => client,
+        // The gateway answered, and refused: never `koru_unavailable`.
+        Err(error) if error.code == koru_store_core::Code::ApiVersionUnsupported => {
+            return fail(writer, clip_id, Code::Refused);
+        }
+        Err(_) => return fail(writer, clip_id, Code::KoruUnavailable),
+    };
     let Ok(agent) = agent::clip_target(root, deadline) else {
-        // A Koru that is not running is started in Increment 7.
         return fail(writer, clip_id, Code::KoruUnavailable);
     };
     let koru_store = agent::koru_store(&agent.device_id);
@@ -119,19 +151,6 @@ pub fn serve(root: Option<&Root>, reader: &mut impl Read, writer: &mut impl Writ
         // sending it here could make a second clip (TECHNICAL §7).
         return fail(writer, clip_id, Code::OtherStore);
     }
-    let client = match koru_api_client::Client::connect_by(
-        koru_channel::segment(),
-        root.explicit_path(),
-        &[],
-        deadline,
-    ) {
-        Ok(client) => client,
-        // The gateway answered, and refused: never `koru_unavailable`.
-        Err(error) if error.code == koru_store_core::Code::ApiVersionUnsupported => {
-            return fail(writer, clip_id, Code::Refused);
-        }
-        Err(_) => return fail(writer, clip_id, Code::KoruUnavailable),
-    };
     // The one endpoint the publication may go to (TECHNICAL §10).
     let pinned_port = client.store().discovery().port;
     let Ok(workspaces) = client.store().workspaces() else {
@@ -144,11 +163,13 @@ pub fn serve(root: Option<&Root>, reader: &mut impl Read, writer: &mut impl Writ
             name: workspace.name.clone(),
         })
         .collect();
-    let front = agent.target.as_ref().and_then(|target| {
-        let id = uuid::Uuid::parse_str(&target.workspace).ok()?;
-        let workspace = known.iter().find(|workspace| workspace.id == id)?.clone();
-        Some((workspace, target.settled_for_ms))
-    });
+    let front = match front_of(agent.target.as_ref(), &known, || {
+        let profiles = client.store().profiles()?;
+        Ok::<_, koru_store_core::errors::Error>(newest(&profiles, &workspaces))
+    }) {
+        Ok(front) => front,
+        Err(_) => return fail(writer, clip_id, Code::KoruUnavailable),
+    };
     let placed = workspaces
         .iter()
         .map(|workspace| Placed {
@@ -175,6 +196,47 @@ pub fn serve(root: Option<&Root>, reader: &mut impl Read, writer: &mut impl Writ
     let end = converse(&contact, &store, &acts, &facts, &hello, reader, writer);
     tracing::debug!(system_documents = facts.system_reads(), "facts read");
     end
+}
+
+/// Which workspace a clip is proposed for, and for how long it has been the
+/// answer (TECHNICAL §10): the workspace the Agent names if this Store still
+/// lists it, with the Agent's figure; otherwise the one `fallback` chooses,
+/// which is a new answer and so has held for 0 ms. No workspace listed, none.
+fn front_of<E>(
+    target: Option<&koru_agent_wire::ClipTarget>,
+    known: &[WorkspaceRef],
+    fallback: impl FnOnce() -> Result<Option<WorkspaceRef>, E>,
+) -> Result<Option<(WorkspaceRef, u64)>, E> {
+    let named = target.and_then(|target| {
+        let id = uuid::Uuid::parse_str(&target.workspace).ok()?;
+        let workspace = known.iter().find(|workspace| workspace.id == id)?.clone();
+        Some((workspace, target.settled_for_ms))
+    });
+    if named.is_some() || known.is_empty() {
+        return Ok(named);
+    }
+    Ok(fallback()?.map(|workspace| (workspace, 0)))
+}
+
+/// The newest workspace of the newest Profile that has one: the answer when
+/// the Agent names none this Store lists (TECHNICAL §10, "Which workspace").
+fn newest(
+    profiles: &[koru_store_core::Profile],
+    workspaces: &[koru_store_core::Workspace],
+) -> Option<WorkspaceRef> {
+    let profile_created = |owner| {
+        profiles
+            .iter()
+            .find(|profile| profile.id == owner)
+            .map(|profile| profile.created_at)
+    };
+    workspaces
+        .iter()
+        .max_by_key(|workspace| (profile_created(workspace.owner), workspace.created_at))
+        .map(|workspace| WorkspaceRef {
+            id: workspace.id.as_uuid(),
+            name: workspace.name.clone(),
+        })
 }
 
 /// What `serve` found, for `converse`.
@@ -303,8 +365,8 @@ pub fn converse<F: Facts + ?Sized>(
                 );
                 return End::Done;
             }
-            // No window has said what it shows: remembering the last one
-            // past its window is Increment 7.
+            // Workspaces are listed but none could be chosen: not possible
+            // by `newest`, and answered as Koru not answering.
             None => return fail(writer, clip_id, Code::KoruUnavailable),
         },
     };

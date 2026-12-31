@@ -10,7 +10,7 @@ import { describe, test } from 'node:test';
 import { Reassembly } from '../src/chunks.mjs';
 import { LIMITS, messageBytes } from '../src/framing.mjs';
 import { buildHello, validateFromExtension } from '../src/messages.mjs';
-import { SAVE_DEADLINE_MS, saveTab } from '../src/save.mjs';
+import { SAVE_DEADLINE_MS, destinationFromReady, saveTab } from '../src/save.mjs';
 import { MemoryStore } from '../src/store.mjs';
 import { makeWords } from '../src/words.mjs';
 import { articleReading, englishGetMessage, fakeClock, fakeHelper, fakePage } from './helpers.mjs';
@@ -186,6 +186,57 @@ describe('S1: the first clip', () => {
     assert.equal(begin.site_name, undefined);
     assert.equal(page.shown.at(-1).title, 'Saved the link only');
     assert.equal(page.shown.at(-1).detail, 'Koru found no article on this page.');
+  });
+});
+
+describe('the destination (D14, TECHNICAL §6)', () => {
+  const ready = (settled) => ({ ...READY, settled_for_ms: settled });
+  const timing = (over) => ({ clickedAt: 1_000_000, clickSteady: 500, now: 1_002_000, steadyNow: 2_500, ...over });
+
+  test('settled for longer than the time since the click: that workspace', () => {
+    assert.deepEqual(destinationFromReady(ready(2_001), timing()), {
+      workspaceId: WORKSPACE.id,
+      workspaceName: WORKSPACE.name,
+      koruStore: STORE_ID,
+    });
+  });
+
+  test('settled for exactly the time since the click, or less: none', () => {
+    assert.equal(destinationFromReady(ready(2_000), timing()), null);
+    assert.equal(destinationFromReady(ready(0), timing()), null);
+  });
+
+  test('the larger of the two measures counts', () => {
+    // The clock was moved forward: the wall measure is larger, and asks.
+    assert.equal(destinationFromReady(ready(5_000), timing({ now: 1_006_000 })), null);
+    // The clock was moved back: the steady measure still holds.
+    assert.equal(destinationFromReady(ready(1_500), timing({ now: 999_000 })), null);
+    assert.ok(destinationFromReady(ready(2_001), timing({ now: 999_000 })));
+  });
+
+  test('without the steady measure (the background restarted): none', () => {
+    assert.equal(destinationFromReady(ready(1e9), timing({ clickSteady: undefined })), null);
+  });
+
+  test('Koru switched since the click: nothing is sent, the page waits with the proposed workspace', async () => {
+    const script = (m, port) => {
+      if (m.type === 'hello') port.reply(ready(0));
+    };
+    const { store, helper, page, deps } = setup({ script });
+    const record = await saveTab(deps, TAB);
+    assert.equal(record.state, 'waiting');
+    assert.equal(record.reason, 'destination');
+    assert.equal(record.destination, null, 'no destination');
+    assert.deepEqual(record.proposed, {
+      workspace_id: WORKSPACE.id,
+      workspace_name: WORKSPACE.name,
+      koru_store: STORE_ID,
+    });
+    assert.ok(record.markdown, 'the page is kept');
+    assert.deepEqual(helper.sent.map((s) => s.message.type), ['hello'], 'nothing is sent');
+    assert.deepEqual(states(store).slice(0, 3), ['reading', 'captured', 'waiting']);
+    assert.equal(page.hidden, 1, 'Saving… is taken off the page; the panel asks');
+    assert.deepEqual(page.shown.map((v) => v.title), ['Saving…']);
   });
 });
 

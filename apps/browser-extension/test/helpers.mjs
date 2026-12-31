@@ -122,10 +122,15 @@ export function fakePage(reading, { scriptable = true, store } = {}) {
   return {
     shown,
     writesWhenShown,
+    hidden: 0,
     async show(tabId, view) {
       if (!scriptable) throw new Error('Cannot access contents of the page');
       shown.push(view);
       writesWhenShown.push(store ? store.writes.length : 0);
+    },
+    async hide() {
+      if (!scriptable) throw new Error('Cannot access contents of the page');
+      this.hidden += 1;
     },
     async capture() {
       if (reading instanceof Error) throw reading;

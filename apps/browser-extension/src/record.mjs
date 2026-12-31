@@ -177,10 +177,17 @@ export function toFailedKept(record, { code, cause }) {
   return out;
 }
 
-/** Kept until something the person or Koru does lets it go on (needs_setup). */
-export function toWaiting(record, { reason }) {
+/**
+ * Kept until something the person or Koru does lets it go on: Koru is not set
+ * up (`needs_setup`), or Koru could not say which workspace the person meant
+ * (`destination`, D14). Then the record keeps no destination, only the
+ * workspace Koru proposed, which the panel names when it asks.
+ */
+export function toWaiting(record, { reason, proposed }) {
   from(record, ['captured'], 'wait');
-  return { ...record, state: 'waiting', reason };
+  const out = { ...record, state: 'waiting', reason };
+  if (proposed !== undefined) out.proposed = proposed;
+  return out;
 }
 
 /** Not saved, and nothing of the page is kept. */
