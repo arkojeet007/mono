@@ -162,8 +162,9 @@ export function openAttempt(connect) {
  *   and the person sees it saved, with **Undo** (D16). Never "cancelled"
  *   about a clip in Koru.
  * - **No answer** to the `cancel` after `commit`: Koru may have the clip, and
- *   the record stays `cancelling`. Asking again on a new port (D19) is
- *   Increment 10's.
+ *   the record stays `cancelling`. The confirmation says *Cancelling…*, with
+ *   no buttons, and fades; the panel's row carries it from there. Asking
+ *   again on a new port (D19) is Increment 10's.
  */
 export async function saveTab(deps, tab) {
   const { store, page, clock, words, identity, log } = deps;

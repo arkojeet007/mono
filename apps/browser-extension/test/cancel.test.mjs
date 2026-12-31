@@ -270,15 +270,27 @@ describe('Cancel while sending: `cancelling`, then what Koru answers', () => {
       assert.equal(onDisk.state, 'cancelling');
       assert.equal(onDisk.commit_sent, true);
       assert.ok(onDisk.markdown.startsWith('# A headline'), 'nothing kept is lost');
-      // Neither closed as cancelled nor told anything new.
+      // Never closed, which would say cancelled. The confirmation says
+      // Cancelling…, with no buttons, and fades (the user's answer to
+      // Increment 9's question); written before it is shown.
       assert.equal(page.hidden, 0);
-      assert.equal(page.shown.length, 1);
+      assert.equal(page.shown.length, 2);
+      assert.deepEqual(page.shown[1], {
+        tone: 'progress',
+        title: 'Cancelling…',
+        reasons: [],
+        detail: null,
+        settled: true,
+        lang: 'en',
+        dir: 'ltr',
+      });
+      assert.equal(store.writes[page.writesWhenShown[1] - 1].state, 'cancelling');
       assert.ok(logged.some((l) => l.event === 'cancel_unanswered'));
     });
   }
 
-  test('after `commit`, no answer in 90 seconds: the record stays `cancelling`', async () => {
-    const { store, deps } = setup({
+  test('after `commit`, no answer in 90 seconds: the record stays `cancelling`, and the confirmation says so', async () => {
+    const { store, page, deps } = setup({
       script: (m, port, d) => {
         if (m.type === 'hello') port.reply(READY);
         if (m.type === 'commit') press(d);
@@ -288,6 +300,9 @@ describe('Cancel while sending: `cancelling`, then what Koru answers', () => {
     await until(() => store.writes.some((w) => w.state === 'cancelling'));
     deps.clock.advance(90_000);
     assert.equal((await saving).state, 'cancelling');
+    assert.equal(page.shown.at(-1).title, 'Cancelling…');
+    assert.equal(page.shown.at(-1).settled, true);
+    assert.equal(page.shown.at(-1).actions, undefined);
   });
 });
 

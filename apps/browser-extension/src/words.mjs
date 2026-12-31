@@ -159,6 +159,11 @@ export function makeWords(getMessage, { locale = 'en', dir = 'ltr' } = {}) {
           });
         case 'unconfirmed':
           return view('needs_you', t('unconfirmed'));
+        case 'cancelling':
+          // Cancel went unanswered after `commit`: Koru may have the clip.
+          // No buttons, and it fades; the panel's row carries the state from
+          // here (the user's answer to Increment 9's question).
+          return view('progress', t('cancelling'));
         default:
           return null;
       }

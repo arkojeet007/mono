@@ -130,6 +130,10 @@
     "message": "Koru has not confirmed this save.",
     "description": "The confirmation when the page was handed to Koru and no answer came (D18)."
   },
+  "cancelling": {
+    "message": "Cancelling…",
+    "description": "Cancel was pressed after the page was handed to Koru, and Koru has not yet answered it. Shown on the confirmation, which then fades, and on the save's row in the Koru panel (design/Panel.dc.html)."
+  },
   "action_open": {
     "message": "Open in Koru",
     "description": "The confirmation's button that opens the saved page in Koru."
