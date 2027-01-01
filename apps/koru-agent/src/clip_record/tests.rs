@@ -77,17 +77,37 @@ fn the_worker_writes_the_newest_front() {
     assert_eq!(names, [std::ffi::OsString::from("clip-target-v1.json")]);
 }
 
+/// One step of the since-start clock, with room to spare. On Windows it is
+/// `GetTickCount64`, which moves only at the system timer's tick, commonly
+/// 15.6 ms; elsewhere it is finer. A reading is the time at its last step,
+/// so two readings differ from the time between them by less than one step.
+const CLOCK_STEP: Duration = Duration::from_millis(20);
+
 /// TECHNICAL §19 item 24, on this computer: the clock counts through sleep
 /// (asserted by hand, see EXECUTION.md), and here that it reads, moves
-/// forward and is at least as long as this process has been running.
+/// forward by the time that passed, within one step of the clock, and is at
+/// least as long as this process has been running.
 #[test]
 fn the_since_start_clock_reads_and_moves_forward() {
+    let before_first = std::time::Instant::now();
     let first = since_start().expect("a since-start clock on this platform");
-    std::thread::sleep(Duration::from_millis(20));
+    let after_first = std::time::Instant::now();
+    std::thread::sleep(Duration::from_millis(200));
+    let before_second = std::time::Instant::now();
     let second = since_start().unwrap();
+    let after_second = std::time::Instant::now();
+    // At least the time surely between the two readings, at most the time
+    // surely around them, each give or take one step.
+    let between = before_second - after_first;
+    let around = after_second - before_first;
     assert!(
-        second >= first + Duration::from_millis(20),
-        "{first:?} {second:?}"
+        second + CLOCK_STEP >= first + between,
+        "{first:?} then {second:?}, {between:?} apart"
     );
+    assert!(
+        second <= first + around + CLOCK_STEP,
+        "{first:?} then {second:?}, at most {around:?} apart"
+    );
+    assert!(second > first, "{first:?} then {second:?}");
     assert!(first > Duration::from_secs(1));
 }

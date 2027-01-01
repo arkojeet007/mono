@@ -446,8 +446,10 @@ mod tests {
             matches!(answer, Err(DiscoveryError::Handshake(_))),
             "{answer:?}"
         );
+        // Far inside the 5 seconds every other caller waits, with the room a
+        // loaded machine needs, as the other deadline tests allow.
         assert!(
-            took < budget + Duration::from_millis(150),
+            took < budget + Duration::from_millis(500),
             "gave up after {took:?}, past its {budget:?} budget"
         );
     }

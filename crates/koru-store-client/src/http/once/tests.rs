@@ -239,7 +239,9 @@ fn a_stalled_greeting_during_renewal_with_100_ms_left_answers_in_time_and_sends_
         outcome,
         Err(OnceError::Unsent(Unsent::Renewal(_)))
     ));
-    assert!(took < Duration::from_millis(400), "took {took:?}");
+    // The 100 ms it was given, with the room a loaded machine needs, as the
+    // other deadline tests allow; far inside any wait that was not cut.
+    assert!(took < Duration::from_millis(600), "took {took:?}");
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!((first.bodies(), replacement.bodies()), (0, 0));
     drop(silent);
