@@ -9,8 +9,10 @@
 // - Readability's full reading on a copy of the document, always; its quick
 //   isProbablyReaderable guess is never asked (R12 decides from the words).
 // - Every picture of the article is written as `koru-clip:<index>` before
-//   Turndown sees it, so no original address, and no embedded data, is ever in
-//   the Markdown. The address travels in the picture list instead (D40).
+//   Turndown sees it, so no original address, and no embedded data, is in the
+//   Markdown the page gives. The address travels in the picture list instead
+//   (D40); past the list's 200, the background writes an `http` or `https`
+//   one as a link (contract §3).
 // - The copy is never rendered, so reading it fetches nothing.
 //
 // Under Node (tests), the same file exports its functions instead of reading.
@@ -34,11 +36,28 @@ var koruClipPage = (function () {
     return byAddress;
   }
 
+  /** An attribute as Turndown writes it: runs of line breaks made one. */
+  function cleanAttribute(value) {
+    return value ? value.replace(/(\n+\s*)+/g, '\n') : '';
+  }
+
+  /** Whether Turndown writes `node` inside a link: an ancestor `a` with an `href`. */
+  function insideLink(node) {
+    for (var up = node.parentNode; up; up = up.parentNode) {
+      if (up.nodeName === 'A' && up.getAttribute && up.getAttribute('href')) return true;
+    }
+    return false;
+  }
+
   /**
    * Gives every picture in `container` the address `koru-clip:<index>`, in
-   * document order, and returns the list `{ index, url, loaded }`. `url` is
-   * the copy the browser holds when the page shows that picture, else the
-   * article's address for it; `loaded` is whether the browser had loaded it.
+   * document order, and returns the list `{ index, url, loaded, alt, title,
+   * in_link }`. `url` is the copy the browser holds when the page shows that
+   * picture, else the article's address for it; `loaded` is whether the
+   * browser had loaded it. `alt` is its alternative text; `title` its title as
+   * Turndown writes it; `in_link` whether it sits inside a link. The
+   * background needs those three to write a picture past the list's 200 as a
+   * link (contract §3).
    */
   function rewriteImages(container, live) {
     var found = [];
@@ -51,6 +70,9 @@ var koruClipPage = (function () {
         index: index,
         url: match ? match.url : src,
         loaded: match ? match.loaded : false,
+        alt: img.getAttribute('alt') || '',
+        title: cleanAttribute(img.getAttribute('title')),
+        in_link: insideLink(img),
       });
       img.setAttribute('src', 'koru-clip:' + index);
       img.removeAttribute('srcset');

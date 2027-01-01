@@ -8,6 +8,10 @@ starts, `koru-clip` (`apps/koru-clip/`, built on `crates/koru-clip-core`). The
 vectors in [`vectors/web-clip-v1/`](vectors/web-clip-v1/) are the contract's
 bytes; both sides' tests read them.
 
+**Amended once, on 2027-01-01, before anything shipped:** §3's `markdown`
+row, so that a picture past the list's 200 with a web address is written as a
+link rather than left with none. It stays version 1.
+
 ## 1. Framing
 
 Native messaging, as every browser that hosts the extension defines it:
@@ -59,7 +63,7 @@ A chunk carries part of one *part* of a clip:
 
 | `part` | The bytes | In slice 1 |
 | --- | --- | --- |
-| `markdown` | The article as UTF-8 Markdown. Every picture is written as an image whose address is `koru-clip:<index>`; the original address is never in the Markdown. | Sent |
+| `markdown` | The article as UTF-8 Markdown. A listed picture is written as an image whose address is `koru-clip:<index>`. A picture past the list's 200 entries whose address is `http` or `https`, with a host, no space or control character, and at most 8 KiB, is written where it was as an ordinary Markdown link to that address: `[words](<address>)`, the words its alternative text, or the address when it has none, with every ASCII punctuation mark escaped, and `<`, `>`, `\|` and `\\` in the address percent-encoded; inside a link, where a link cannot open, it leaves only its words. It is still unlisted, named in `commit`'s `left_out`, and counted missing. No other picture's original address is in the Markdown. | Sent |
 | `picture_list` | UTF-8 JSON: an array of `{ "index": n, "url": "…", "loaded": bool }`, in index order across all chunks. An address over **8 KiB** is left out, and that picture is counted missing (D40). | Sent |
 | `picture` | One picture's bytes; the chunk also carries `index`. | Not sent: slice 1 keeps no pictures (D29) |
 

@@ -90,9 +90,15 @@ describe('pictures', () => {
   test('every picture is written as koru-clip:<index>, in document order', () => {
     const imgs = [
       fakeImg({ src: 'https://example.org/a.png', alt: 'a', srcset: 'https://example.org/a2.png 2x' }),
-      fakeImg({ src: 'https://example.org/b.png', alt: 'b' }),
-      fakeImg({ src: 'data:image/png;base64,AAAA', alt: 'c' }),
+      fakeImg({ src: 'https://example.org/b.png', alt: 'b', title: 'Two\n\n  lines' }),
+      fakeImg({ src: 'data:image/png;base64,AAAA' }),
     ];
+    // The third sits inside a link with an address; an `a` with none is no link.
+    imgs[2].parentNode = {
+      nodeName: 'SPAN',
+      parentNode: { nodeName: 'A', getAttribute: () => 'https://example.org/', parentNode: null },
+    };
+    imgs[1].parentNode = { nodeName: 'A', getAttribute: () => '', parentNode: null };
     const container = { querySelectorAll: (selector) => (selector === 'img' ? imgs : []) };
     const live = new Map([
       ['https://example.org/a.png', { url: 'https://example.org/a2.png', loaded: true }],
@@ -104,9 +110,9 @@ describe('pictures', () => {
     );
     assert.equal(imgs[0].getAttribute('srcset'), null, 'no original address stays on the picture');
     assert.deepEqual(found, [
-      { index: 0, url: 'https://example.org/a2.png', loaded: true },
-      { index: 1, url: 'https://example.org/b.png', loaded: false },
-      { index: 2, url: 'data:image/png;base64,AAAA', loaded: false },
+      { index: 0, url: 'https://example.org/a2.png', loaded: true, alt: 'a', title: '', in_link: false },
+      { index: 1, url: 'https://example.org/b.png', loaded: false, alt: 'b', title: 'Two\nlines', in_link: false },
+      { index: 2, url: 'data:image/png;base64,AAAA', loaded: false, alt: '', title: '', in_link: true },
     ]);
     assert.equal(pictureAddress(2), 'koru-clip:2');
   });

@@ -216,3 +216,123 @@ describe('the picture list at each place (limits.json P1, P2)', () => {
     assert.equal(receive('picture_list', many, 260).r.pictures.length, 200);
   });
 });
+
+describe('pictures past the 200 written as links, at each place (limits.json P3, P4)', () => {
+  for (const vector of vectors.picture_links) {
+    const { expect } = vector;
+    test(`${vector.case}: ${vector.about}`, () => {
+      const images = Array.from({ length: vector.count }, (_, index) => ({
+        index,
+        url: address(index, vector.address),
+        loaded: false,
+        alt: vector.alt,
+        title: '',
+        in_link: false,
+      }));
+      const page = `# Pictures\n\n${images.map((i) => `![${vector.alt}](koru-clip:${i.index})`).join('\n\n')}\n`;
+
+      // 1. The capture: the list, the links written, the cut, the counts.
+      const capture = processCapture(reading(page, images), { locale: 'en' });
+      assert.equal(capture.pictureList.length, expect.listed);
+      assert.equal(capture.pictureList.at(-1).index, expect.last_listed);
+      assert.equal(capture.leftOut.length, expect.left_out_count);
+      assert.equal(capture.leftOut.at(-1), expect.left_out_last);
+      assert.equal(capture.links.length, expect.linked);
+      assert.equal(capture.summary.pictures_missing, expect.unlisted);
+      assert.equal(capture.pictureCount, expect.picture_count);
+      assert.equal(capture.summary.pictures_total, expect.picture_count);
+      assert.equal(capture.textCut, expect.cut);
+      const kept = utf8(capture.markdown);
+      assert.equal(kept.length, expect.kept_bytes);
+      assert.equal(fnv1a64(kept), expect.kept_fnv1a64);
+      assert.ok(kept.length <= LIMITS.maxMarkdownBytes);
+      // Cut at a block's end, after a whole link: no link is cut through.
+      assert.ok(capture.markdown.endsWith('>)\n') || capture.markdown.endsWith(')\n'));
+      // Every index left out and kept is written as a link or stays a
+      // picture the reader makes nothing of; none is written twice.
+      const linked = new Set(capture.links.map((link) => link.index));
+      for (const index of capture.leftOut) {
+        const url = images[index].url;
+        if (url.startsWith('https:')) {
+          assert.ok(linked.has(index), `${index} is linked`);
+          assert.ok(!capture.markdown.includes(`koru-clip:${index})`));
+        } else {
+          assert.ok(!linked.has(index));
+          assert.ok(capture.markdown.includes(`](koru-clip:${index})`));
+        }
+      }
+      // No data address is ever written into the Markdown.
+      assert.ok(!capture.markdown.includes('data:'));
+
+      // 2. The background, as it stores: nothing more to cut, the same counts.
+      const stored = limitStored(capture);
+      assert.equal(stored.capture, capture);
+      assert.equal(stored.markdownBytes, expect.kept_bytes);
+
+      // 3. The receiving side: the kept page is accepted; the whole written
+      //    page, sent uncut, is answered as the helper answers it.
+      assert.equal(receive('markdown', kept).verdict, 'accepted');
+      if (expect.cut) {
+        const whole = page.replace(/!\[p\]\(koru-clip:(\d+)\)/g, (shape, index) =>
+          Number(index) > expect.last_listed && images[index].url.startsWith('https:')
+            ? `[p](<${images[index].url}>)`
+            : shape,
+        );
+        const wholeBytes = utf8(whole);
+        assert.equal(wholeBytes.length, expect.written_bytes);
+        assert.equal(fnv1a64(wholeBytes), expect.written_fnv1a64);
+        assert.equal(receive('markdown', wholeBytes).verdict, expect.helper_whole);
+      }
+    });
+  }
+
+  test('the background cuts again a capture with links, counting only what it keeps', () => {
+    const images = Array.from({ length: 230 }, (_, index) => ({
+      index,
+      url: `https://pictures.example/${index}.png`,
+      loaded: true,
+      alt: `picture ${index}`,
+      title: '',
+      in_link: false,
+    }));
+    const page = `${images.map((i) => `![picture ${i.index}](koru-clip:${i.index})`).join('\n\n')}\n`;
+    const capture = processCapture(reading(page, images), { locale: 'en' });
+    assert.equal(capture.textCut, false);
+    assert.equal(capture.links.length, 30);
+    // Cut so that links 200 to 209 stay and 210 on go.
+    const at = capture.links[10].start;
+    const { capture: again } = limitStored(capture, utf8(capture.markdown.slice(0, at)).length);
+    assert.equal(again.textCut, true);
+    assert.deepEqual(
+      again.links.map((link) => link.index),
+      [200, 201, 202, 203, 204, 205, 206, 207, 208, 209],
+    );
+    assert.deepEqual(again.leftOut, [200, 201, 202, 203, 204, 205, 206, 207, 208, 209]);
+    assert.equal(again.pictureCount, 210);
+    assert.equal(again.summary.pictures_total, 210);
+    assert.equal(again.summary.pictures_missing, 10);
+    assert.equal(again.pictureList.length, 200);
+    assert.ok(again.markdown.endsWith('(<https://pictures.example/209.png>)\n'));
+  });
+
+  test('one block alone over the limit is never cut through a link', () => {
+    const images = Array.from({ length: 203 }, (_, index) => ({
+      index,
+      url: `https://pictures.example/${index}.png`,
+      loaded: true,
+      alt: 'p',
+      title: '',
+      in_link: false,
+    }));
+    // Every picture in one paragraph: one block, so the cut is inside it.
+    const page = `${images.map((i) => `![p](koru-clip:${i.index})`).join(' ')}\n`;
+    const full = processCapture(reading(page, images), { locale: 'en' });
+    const link = full.links[1];
+    // A limit that falls in the middle of the second link.
+    const limit = utf8(full.markdown.slice(0, link.start + 12)).length;
+    const { capture } = limitStored(full, limit);
+    assert.equal(capture.markdown, full.markdown.slice(0, link.start));
+    assert.deepEqual(capture.links.map((l) => l.index), [200]);
+    assert.equal(capture.pictureCount, 201);
+  });
+});

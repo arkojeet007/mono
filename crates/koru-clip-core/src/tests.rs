@@ -4,6 +4,7 @@ mod act;
 mod fake;
 mod generations;
 mod limits;
+mod links;
 mod lookup;
 mod page;
 mod publish;

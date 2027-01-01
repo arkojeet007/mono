@@ -1,7 +1,7 @@
 {
   "vectors": "web-clip-v1/limits",
   "source": "contracts/web-clip-v1.md §3; TECHNICAL §6, Limits are counted as bytes arrive",
-  "note": "Pages at the limits are too large to keep as files, so each case is a recipe: a page is its segments in order, each `text` written `times` times, and a picture list is its `count` pictures with addresses made as `address` says. The extension's tests and the helper's tests make the same bytes from the same recipe (checked by `fnv1a64`, FNV-1a over the UTF-8 bytes, as 16 hex digits) and must arrive at the numbers in `expect`: where the extension cuts, what it stores and sends, and what the helper accepts.",
+  "note": "Pages at the limits are too large to keep as files, so each case is a recipe: a page is its segments in order, each `text` written `times` times, and a picture list is its `count` pictures with addresses made as `address` says. The extension's tests and the helper's tests make the same bytes from the same recipe (checked by `fnv1a64`, FNV-1a over the UTF-8 bytes, as 16 hex digits) and must arrive at the numbers in `expect`: where the extension cuts, what it stores and sends, and what the helper accepts. A `picture_links` case is a picture list's recipe as a page: `# Pictures`, then each picture as `![alt](koru-clip:<index>)`, each its own block. The extension writes each picture past the list's 200 that has a web address as `[alt](<address>)` (contract §3); `written_*` is that page whole, `kept_*` what is kept after the text limit. The helper builds the kept page with the listed pictures and must count `helper_pictures_total` and find `helper_links` links to picture addresses.",
   "markdown": [
     {
       "case": "L1",
@@ -224,6 +224,62 @@
         "list_bytes": 1645891,
         "list_chunks": 7,
         "helper_listed": 200
+      }
+    }
+  ],
+  "picture_links": [
+    {
+      "case": "P3",
+      "about": "260 pictures, every tenth held as data: 200 listed, the last at index 221; of the 38 past them, the 34 with a web address are written into the Markdown as links, the 4 held as data stay pictures the reader makes nothing of; all 260 counted missing",
+      "count": 260,
+      "address": {
+        "bytes": 300,
+        "data_every": 10
+      },
+      "alt": "p",
+      "expect": {
+        "listed": 200,
+        "last_listed": 221,
+        "left_out_count": 38,
+        "left_out_last": 259,
+        "linked": 34,
+        "unlisted": 60,
+        "picture_count": 260,
+        "cut": false,
+        "written_bytes": 15153,
+        "written_fnv1a64": "4082dd90175890d7",
+        "kept_bytes": 15153,
+        "kept_fnv1a64": "4082dd90175890d7",
+        "helper_whole": "accepted",
+        "helper_pictures_total": 260,
+        "helper_links": 234
+      }
+    },
+    {
+      "case": "P4",
+      "about": "3,000 pictures at 3,000-byte addresses: written as links past the 200, the page is over 8 MiB and is cut at the end of the last whole link that fits; the pictures after the cut leave with it",
+      "count": 3000,
+      "address": {
+        "bytes": 3000,
+        "data_every": 0
+      },
+      "alt": "p",
+      "expect": {
+        "listed": 200,
+        "last_listed": 199,
+        "left_out_count": 2786,
+        "left_out_last": 2985,
+        "linked": 2786,
+        "unlisted": 2786,
+        "picture_count": 2986,
+        "cut": true,
+        "written_bytes": 8429301,
+        "written_fnv1a64": "4a3880f999123aa3",
+        "kept_bytes": 8387175,
+        "kept_fnv1a64": "d6cdd79e5cb1d19a",
+        "helper_whole": "too_large",
+        "helper_pictures_total": 2986,
+        "helper_links": 2986
       }
     }
   ]

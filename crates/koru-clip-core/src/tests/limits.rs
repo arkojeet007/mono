@@ -255,3 +255,112 @@ fn past_two_hundred_entries_the_list_is_not_read() {
     assert_eq!(capture.listed.len(), 200);
     assert_eq!(capture.listed.keys().last(), Some(&199));
 }
+
+/// A picture-links case's page as the extension writes it: each listed
+/// picture as `koru-clip:<index>`, each picture past the 200 with a web
+/// address as `[alt](<address>)`, the rest as they were (contract §3).
+fn written_page(vector: &Value, listed: &[ListedPicture]) -> String {
+    let count = vector["count"].as_u64().unwrap() as u32;
+    let alt = vector["alt"].as_str().unwrap();
+    let last_listed = listed.last().map_or(0, |entry| entry.index);
+    let blocks: Vec<String> = (0..count)
+        .map(|index| {
+            let url = address(index, &vector["address"]);
+            if index > last_listed && url.starts_with("https:") {
+                format!("[{alt}](<{url}>)")
+            } else {
+                format!("![{alt}](koru-clip:{index})")
+            }
+        })
+        .collect();
+    format!("# Pictures\n\n{}\n", blocks.join("\n\n"))
+}
+
+/// Pictures past the 200 written as links (limits.json P3, P4): the helper
+/// gets the same bytes the extension wrote, accepts what it keeps, answers
+/// the whole page as the vector says, and builds a page that counts every
+/// picture kept as missing and holds a link for each listed and each written.
+#[test]
+fn the_helper_takes_pictures_past_the_200_written_as_links() {
+    let file = vectors();
+    for vector in file["picture_links"].as_array().unwrap() {
+        let name = vector["case"].as_str().unwrap();
+        let expect = &vector["expect"];
+        let count = vector["count"].as_u64().unwrap() as u32;
+        let listed: Vec<ListedPicture> = (0..count)
+            .map(|index| ListedPicture {
+                index,
+                url: address(index, &vector["address"]),
+                loaded: false,
+            })
+            .filter(|entry| entry.url.starts_with("https:"))
+            .take(200)
+            .collect();
+        assert_eq!(
+            listed.len() as u64,
+            expect["listed"].as_u64().unwrap(),
+            "{name}"
+        );
+
+        let whole = written_page(vector, &listed).into_bytes();
+        assert_eq!(
+            whole.len() as u64,
+            expect["written_bytes"].as_u64().unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            fnv1a64(&whole),
+            expect["written_fnv1a64"].as_str().unwrap(),
+            "{name}"
+        );
+        let kept = &whole[..expect["kept_bytes"].as_u64().unwrap() as usize];
+        assert_eq!(
+            fnv1a64(kept),
+            expect["kept_fnv1a64"].as_str().unwrap(),
+            "{name}"
+        );
+
+        // The whole written page, sent uncut.
+        let mut assembly = Assembly::new(begin(count));
+        let answer = send(&mut assembly, Part::Markdown, &whole).err();
+        let verdict = match answer {
+            None => "accepted",
+            Some(Code::TooLarge) => "too_large",
+            Some(other) => panic!("{name}: {other:?}"),
+        };
+        assert_eq!(verdict, expect["helper_whole"].as_str().unwrap(), "{name}");
+
+        // What the extension keeps and sends, with its `picture_count`.
+        let picture_count = expect["picture_count"].as_u64().unwrap() as u32;
+        let mut assembly = Assembly::new(begin(picture_count));
+        send(&mut assembly, Part::Markdown, kept).unwrap();
+        send(
+            &mut assembly,
+            Part::PictureList,
+            &serde_json::to_vec(&listed).unwrap(),
+        )
+        .unwrap();
+        let capture = assembly.finish(commit()).unwrap();
+        let clip = crate::page::build_clip(koru_core::WorkspaceId::new(), &capture).unwrap();
+        let total = expect["helper_pictures_total"].as_u64().unwrap() as u32;
+        assert_eq!(
+            (clip.pictures_total, clip.pictures_missing),
+            (total, total),
+            "{name}"
+        );
+        let doc = koru_core::schema::WorkspaceDoc::from_snapshot(&clip.page.snapshot).unwrap();
+        let mut links = 0u64;
+        for (id, _) in doc.walk().unwrap() {
+            for attr in doc.read(id).unwrap().content.attrs() {
+                if let koru_core::node::AttrValue::Url(url) = &attr.value {
+                    assert!(
+                        url.starts_with("https://pictures.example/"),
+                        "{name}: {url}"
+                    );
+                    links += 1;
+                }
+            }
+        }
+        assert_eq!(links, expect["helper_links"].as_u64().unwrap(), "{name}");
+    }
+}

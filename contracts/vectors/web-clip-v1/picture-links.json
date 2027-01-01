@@ -1,0 +1,421 @@
+{
+  "vectors": "web-clip-v1/picture-links",
+  "source": "contracts/web-clip-v1.md \u00a73, the `markdown` part",
+  "note": "A picture past the picture list's 200 entries, as Turndown writes it (`![alt](koru-clip:<index>)`, with ` \"title\"` when it has one), and what the extension writes in its place: an ordinary link when its address is `http` or `https` with a host, no space or control character, at most 8 KiB; otherwise the picture as it was, which the reader makes nothing of. The page controls both the text and the address, so each case also says what the reader builds from the written Markdown: every link's address (`reader_links`) and every row's text (`reader_text`). Each case is picture 200, after 200 listed pictures. The extension's tests check `linkable` and `written`; the helper's tests build `written` and check `reader_links` and `reader_text`.",
+  "cases": [
+    {
+      "case": "W1",
+      "about": "Alternative text becomes the words",
+      "markdown": "![A chart](koru-clip:200)\n",
+      "picture": {
+        "url": "https://pictures.example/c.png",
+        "alt": "A chart",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": true,
+      "written": "[A chart](<https://pictures.example/c.png>)\n",
+      "reader_links": [
+        "https://pictures.example/c.png"
+      ],
+      "reader_text": [
+        "Links",
+        "\u2060 [A chart]"
+      ]
+    },
+    {
+      "case": "W2",
+      "about": "No alternative text: the address is the words, escaped",
+      "markdown": "![](koru-clip:200)\n",
+      "picture": {
+        "url": "https://pictures.example/c.png",
+        "alt": "",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": true,
+      "written": "[https\\:\\/\\/pictures\\.example\\/c\\.png](<https://pictures.example/c.png>)\n",
+      "reader_links": [
+        "https://pictures.example/c.png"
+      ],
+      "reader_text": [
+        "Links",
+        "\u2060 [https://pictures.example/c.png]"
+      ]
+    },
+    {
+      "case": "W3",
+      "about": "Only spaces for alternative text: the address is the words",
+      "markdown": "![   ](koru-clip:200)\n",
+      "picture": {
+        "url": "https://pictures.example/c.png",
+        "alt": "   ",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": true,
+      "written": "[https\\:\\/\\/pictures\\.example\\/c\\.png](<https://pictures.example/c.png>)\n",
+      "reader_links": [
+        "https://pictures.example/c.png"
+      ],
+      "reader_text": [
+        "Links",
+        "\u2060 [https://pictures.example/c.png]"
+      ]
+    },
+    {
+      "case": "W4",
+      "about": "Brackets, emphasis and code in the text stay text",
+      "markdown": "![a \\[b\\] \\*c\\* \\`d\\`](koru-clip:200)\n",
+      "picture": {
+        "url": "https://pictures.example/c.png",
+        "alt": "a [b] *c* `d`",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": true,
+      "written": "[a \\[b\\] \\*c\\* \\`d\\`](<https://pictures.example/c.png>)\n",
+      "reader_links": [
+        "https://pictures.example/c.png"
+      ],
+      "reader_text": [
+        "Links",
+        "\u2060 [a [b] *c* `d`]"
+      ]
+    },
+    {
+      "case": "W5",
+      "about": "Text that tries to end the link and start another, or HTML, stays text",
+      "markdown": "![\\](javascript:alert(1)) <script>x</script> !\\[y\\](https://pictures.example/z)](koru-clip:200)\n",
+      "picture": {
+        "url": "https://pictures.example/c.png",
+        "alt": "](javascript:alert(1)) <script>x</script> ![y](https://pictures.example/z)",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": true,
+      "written": "[\\]\\(javascript\\:alert\\(1\\)\\) \\<script\\>x\\<\\/script\\> \\!\\[y\\]\\(https\\:\\/\\/pictures\\.example\\/z\\)](<https://pictures.example/c.png>)\n",
+      "reader_links": [
+        "https://pictures.example/c.png"
+      ],
+      "reader_text": [
+        "Links",
+        "\u2060 [](javascript:alert(1)) <script>x</script> ![y](https://pictures.example/z)]"
+      ]
+    },
+    {
+      "case": "W6",
+      "about": "A line break in the text becomes a space",
+      "markdown": "![one\ntwo](koru-clip:200)\n",
+      "picture": {
+        "url": "https://pictures.example/c.png",
+        "alt": "one\ntwo",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": true,
+      "written": "[one two](<https://pictures.example/c.png>)\n",
+      "reader_links": [
+        "https://pictures.example/c.png"
+      ],
+      "reader_text": [
+        "Links",
+        "\u2060 [one two]"
+      ]
+    },
+    {
+      "case": "W7",
+      "about": "Parentheses in the address stay inside the destination",
+      "markdown": "![a](koru-clip:200)\n",
+      "picture": {
+        "url": "https://pictures.example/a(1)).png",
+        "alt": "a",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": true,
+      "written": "[a](<https://pictures.example/a(1)).png>)\n",
+      "reader_links": [
+        "https://pictures.example/a(1)).png"
+      ],
+      "reader_text": [
+        "Links",
+        "\u2060 [a]"
+      ]
+    },
+    {
+      "case": "W8",
+      "about": "Characters that would end the destination or a cell are percent-encoded",
+      "markdown": "![a](koru-clip:200)\n",
+      "picture": {
+        "url": "https://pictures.example/a<b>|c\\d.png",
+        "alt": "a",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": true,
+      "written": "[a](<https://pictures.example/a%3Cb%3E%7Cc%5Cd.png>)\n",
+      "reader_links": [
+        "https://pictures.example/a%3Cb%3E%7Cc%5Cd.png"
+      ],
+      "reader_text": [
+        "Links",
+        "\u2060 [a]"
+      ]
+    },
+    {
+      "case": "W9",
+      "about": "A space in the address: no link, and the reader makes nothing of the picture",
+      "markdown": "![a](koru-clip:200)\n",
+      "picture": {
+        "url": "https://pictures.example/a b.png",
+        "alt": "a",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": false,
+      "written": "![a](koru-clip:200)\n",
+      "reader_links": [],
+      "reader_text": [
+        "Links"
+      ]
+    },
+    {
+      "case": "W10",
+      "about": "javascript: is no link",
+      "markdown": "![a](koru-clip:200)\n",
+      "picture": {
+        "url": "javascript:alert(1)",
+        "alt": "a",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": false,
+      "written": "![a](koru-clip:200)\n",
+      "reader_links": [],
+      "reader_text": [
+        "Links"
+      ]
+    },
+    {
+      "case": "W11",
+      "about": "data: is no link",
+      "markdown": "![a](koru-clip:200)\n",
+      "picture": {
+        "url": "data:image/png;base64,AAAA",
+        "alt": "a",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": false,
+      "written": "![a](koru-clip:200)\n",
+      "reader_links": [],
+      "reader_text": [
+        "Links"
+      ]
+    },
+    {
+      "case": "W12",
+      "about": "blob: is no link",
+      "markdown": "![a](koru-clip:200)\n",
+      "picture": {
+        "url": "blob:https://pictures.example/x",
+        "alt": "a",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": false,
+      "written": "![a](koru-clip:200)\n",
+      "reader_links": [],
+      "reader_text": [
+        "Links"
+      ]
+    },
+    {
+      "case": "W13",
+      "about": "file: is no link",
+      "markdown": "![a](koru-clip:200)\n",
+      "picture": {
+        "url": "file:///etc/hosts",
+        "alt": "a",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": false,
+      "written": "![a](koru-clip:200)\n",
+      "reader_links": [],
+      "reader_text": [
+        "Links"
+      ]
+    },
+    {
+      "case": "W14",
+      "about": "A scheme-relative address is no link",
+      "markdown": "![a](koru-clip:200)\n",
+      "picture": {
+        "url": "//pictures.example/x.png",
+        "alt": "a",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": false,
+      "written": "![a](koru-clip:200)\n",
+      "reader_links": [],
+      "reader_text": [
+        "Links"
+      ]
+    },
+    {
+      "case": "W15",
+      "about": "https:/// with no host is no link",
+      "markdown": "![a](koru-clip:200)\n",
+      "picture": {
+        "url": "https:///x.png",
+        "alt": "a",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": false,
+      "written": "![a](koru-clip:200)\n",
+      "reader_links": [],
+      "reader_text": [
+        "Links"
+      ]
+    },
+    {
+      "case": "W16",
+      "about": "An address over 8 KiB is no link",
+      "markdown": "![a](koru-clip:200)\n",
+      "picture": {
+        "url": "https://pictures.example/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "alt": "a",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": false,
+      "written": "![a](koru-clip:200)\n",
+      "reader_links": [],
+      "reader_text": [
+        "Links"
+      ]
+    },
+    {
+      "case": "W17",
+      "about": "A title, with quotes, is dropped",
+      "markdown": "![a](koru-clip:200 \"say \\\"hi\\\"\")\n",
+      "picture": {
+        "url": "https://pictures.example/c.png",
+        "alt": "a",
+        "title": "say \"hi\"",
+        "in_link": false
+      },
+      "linkable": true,
+      "written": "[a](<https://pictures.example/c.png>)\n",
+      "reader_links": [
+        "https://pictures.example/c.png"
+      ],
+      "reader_text": [
+        "Links",
+        "\u2060 [a]"
+      ]
+    },
+    {
+      "case": "W18",
+      "about": "Inside a link, the picture leaves its text as part of that link's words",
+      "markdown": "See [![a *b*](koru-clip:200)](https://pictures.example/page) here.\n",
+      "picture": {
+        "url": "https://pictures.example/c.png",
+        "alt": "a *b*",
+        "title": "",
+        "in_link": true
+      },
+      "linkable": true,
+      "written": "See [a \\*b\\*](https://pictures.example/page) here.\n",
+      "reader_links": [
+        "https://pictures.example/page"
+      ],
+      "reader_text": [
+        "Links",
+        "See \u2060 here. [a *b*]"
+      ]
+    },
+    {
+      "case": "W19",
+      "about": "In a table cell, a bar in the text is escaped and the row keeps its cells",
+      "markdown": "| h1 | h2 |\n| --- | --- |\n| x | ![a|b](koru-clip:200) |\n",
+      "picture": {
+        "url": "https://pictures.example/c.png",
+        "alt": "a|b",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": true,
+      "written": "| h1 | h2 |\n| --- | --- |\n| x | [a\\|b](<https://pictures.example/c.png>) |\n",
+      "reader_links": [],
+      "reader_text": [
+        "Links",
+        "| h1 | h2 |\n| --- | --- |\n| x | [a\\|b](<https://pictures.example/c.png>) |"
+      ]
+    },
+    {
+      "case": "W20",
+      "about": "In a list item",
+      "markdown": "- first\n- ![a](koru-clip:200)\n",
+      "picture": {
+        "url": "https://pictures.example/c.png",
+        "alt": "a",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": true,
+      "written": "- first\n- [a](<https://pictures.example/c.png>)\n",
+      "reader_links": [
+        "https://pictures.example/c.png"
+      ],
+      "reader_text": [
+        "Links",
+        "",
+        "first",
+        "\u2060 [a]"
+      ]
+    },
+    {
+      "case": "W21",
+      "about": "The index also written in a code span: not rewritten, and the reader makes nothing of the picture",
+      "markdown": "Code `![x](koru-clip:200)` and ![a](koru-clip:200)\n",
+      "picture": {
+        "url": "https://pictures.example/c.png",
+        "alt": "a",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": true,
+      "written": "Code `![x](koru-clip:200)` and ![a](koru-clip:200)\n",
+      "reader_links": [],
+      "reader_text": [
+        "Links",
+        "Code ![x](koru-clip:200) and "
+      ]
+    },
+    {
+      "case": "W22",
+      "about": "Index 20 is not index 200",
+      "markdown": "![a](koru-clip:20) ![b](koru-clip:200)\n",
+      "picture": {
+        "url": "https://pictures.example/c.png",
+        "alt": "b",
+        "title": "",
+        "in_link": false
+      },
+      "linkable": true,
+      "written": "![a](koru-clip:20) [b](<https://pictures.example/c.png>)\n",
+      "reader_links": [
+        "https://pictures.example/c.png"
+      ],
+      "reader_text": [
+        "Links",
+        " \u2060 [b]"
+      ]
+    }
+  ]
+}
