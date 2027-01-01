@@ -2245,38 +2245,63 @@ fn left_of(deadline: std::time::Instant, waiting_for: &str) -> Result<std::time:
     Ok(left)
 }
 
+/// The error for a wait given up on at the deadline, as [`left_of`] words it.
+fn not_in_time(waiting_for: &str) -> Error {
+    boundary_error(format!("Koru did not answer in time: {waiting_for}"))
+}
+
 /// [`ensure_gateway_with_agent`] for one root and by one deadline: every
 /// connect, read and write is given only what remains of it, and nothing is
 /// sent once it has passed.
+///
+/// **On Windows the socket timeouts set nothing** (a named pipe has none, and
+/// its connect can wait for a busy pipe without limit), so each connect and
+/// the exchange run under [`koru_ipc::by_deadline`], which stops waiting at
+/// the deadline. Elsewhere that runs them here, exactly as before. The Agent
+/// is still started from this thread, and never once the deadline has passed.
 fn ensure_gateway_by(
     segment: &str,
     root: Option<&Path>,
     deadline: std::time::Instant,
     start: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    use koru_agent_wire::{
-        AgentGreeting, FRAME_VERSION, FromAgent, FromShell, PROTOCOL_VERSION, Request, Response,
-        Service, ShellHello,
-    };
-
     let endpoint = match root {
         Some(root) => koru_ipc::Endpoint::for_service_channel_root(koru_ipc::AGENT, segment, root),
         None => koru_ipc::Endpoint::for_service(koru_ipc::AGENT, segment),
     }
     .map_err(|error| boundary_error(error.to_string()))?;
-    let mut stream = match koru_ipc::connect_timed(&endpoint, left_of(deadline, "the Agent")?) {
-        Ok(stream) => stream,
-        Err(_) => {
+    let dial = |left: std::time::Duration, waiting_for: &str| {
+        let endpoint = endpoint.clone();
+        koru_ipc::by_deadline(deadline, move || {
+            koru_ipc::connect_timed(&endpoint, left).ok()
+        })
+        .ok_or_else(|| not_in_time(waiting_for))
+    };
+    let stream = match dial(left_of(deadline, "the Agent")?, "the Agent")? {
+        Some(stream) => stream,
+        None => {
             start()?;
             loop {
                 let left = left_of(deadline, "the Agent did not start")?;
-                match koru_ipc::connect_timed(&endpoint, left) {
-                    Ok(stream) => break stream,
-                    Err(_) => std::thread::sleep(left.min(ENSURE_POLL)),
+                match dial(left, "the Agent did not start")? {
+                    Some(stream) => break stream,
+                    None => std::thread::sleep(left.min(ENSURE_POLL)),
                 }
             }
         }
     };
+    koru_ipc::by_deadline(deadline, move || ask_for_the_gateway(stream, deadline))
+        .unwrap_or_else(|| Err(not_in_time("the gateway")))
+}
+
+/// Greet the Agent on `stream` and ask it for the gateway, every wait cut to
+/// what remains of `deadline` ([`ensure_gateway_by`]).
+fn ask_for_the_gateway(mut stream: koru_ipc::Stream, deadline: std::time::Instant) -> Result<()> {
+    use koru_agent_wire::{
+        AgentGreeting, FRAME_VERSION, FromAgent, FromShell, PROTOCOL_VERSION, Request, Response,
+        Service, ShellHello,
+    };
+
     koru_ipc::set_timeouts(&stream, Some(left_of(deadline, "the Agent's greeting")?));
     koru_ipc::frame::write_frame(
         &mut stream,

@@ -184,7 +184,11 @@ pub fn connect_at(
     root: &std::path::Path,
     hello: &ClientHello,
 ) -> Result<GatewayHello, DiscoveryError> {
-    connect_at_by(segment, root, hello, Instant::now() + HANDSHAKE_TIMEOUT)
+    handshake_by(
+        &gateway_endpoint_at(segment, root)?,
+        hello,
+        Instant::now() + HANDSHAKE_TIMEOUT,
+    )
 }
 
 /// [`connect_at`] within the caller's `deadline`.
@@ -242,7 +246,7 @@ pub fn connect_to(
     endpoint: &Endpoint,
     hello: &ClientHello,
 ) -> Result<GatewayHello, DiscoveryError> {
-    connect_to_by(endpoint, hello, Instant::now() + HANDSHAKE_TIMEOUT)
+    handshake_by(endpoint, hello, Instant::now() + HANDSHAKE_TIMEOUT)
 }
 
 /// What is left of `deadline`, at most [`HANDSHAKE_TIMEOUT`]; `None` once it
@@ -258,12 +262,32 @@ fn handshake_budget(deadline: Instant) -> Option<Duration> {
 /// before the greeting is read, so a gateway that accepts and then stalls is
 /// given up on by the deadline and not 5 seconds a read later. A deadline
 /// that has passed sends nothing.
+///
+/// **On Windows those timeouts set nothing** (a named pipe has none), so the
+/// handshake runs under [`koru_ipc::by_deadline`], which stops waiting for it
+/// at `deadline`. [`connect_to`] and [`connect_at`] do not: they are as they
+/// were for every other caller.
 pub fn connect_to_by(
     endpoint: &Endpoint,
     hello: &ClientHello,
     deadline: Instant,
 ) -> Result<GatewayHello, DiscoveryError> {
-    let passed = || DiscoveryError::Handshake("the caller's deadline passed".into());
+    let (endpoint, hello) = (endpoint.clone(), hello.clone());
+    koru_ipc::by_deadline(deadline, move || handshake_by(&endpoint, &hello, deadline))
+        .unwrap_or_else(|| Err(deadline_passed()))
+}
+
+fn deadline_passed() -> DiscoveryError {
+    DiscoveryError::Handshake("the caller's deadline passed".into())
+}
+
+/// The handshake, with every socket wait cut to what remains of `deadline`.
+fn handshake_by(
+    endpoint: &Endpoint,
+    hello: &ClientHello,
+    deadline: Instant,
+) -> Result<GatewayHello, DiscoveryError> {
+    let passed = deadline_passed;
     let budget = handshake_budget(deadline).ok_or_else(passed)?;
     let mut stream = koru_ipc::connect_timed(endpoint, budget)
         .map_err(|error| DiscoveryError::NotRunning(error.to_string()))?;

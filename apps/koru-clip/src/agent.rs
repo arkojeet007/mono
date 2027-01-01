@@ -71,13 +71,29 @@ pub fn open_link(
 /// Dial the Agent of `root`, greet it, send `request`, and read its answer,
 /// all by `deadline`. Answers the device id from the welcome, and the
 /// response.
+///
+/// **On Windows the socket timeouts below set nothing** (a named pipe has
+/// none), so the whole exchange runs under [`koru_ipc::by_deadline`], which
+/// stops waiting at `deadline`: an Agent that accepts and never answers is
+/// `Unavailable("deadline")` by then. Elsewhere it runs here, as before.
 fn ask(
     root: &Root,
     request: Request,
     deadline: Instant,
 ) -> Result<(String, Response), Unavailable> {
     let endpoint = root::agent_endpoint(root).map_err(|_| Unavailable("endpoint"))?;
-    let stream = koru_ipc::connect_timed(&endpoint, left(deadline)?)
+    koru_ipc::by_deadline(deadline, move || exchange(&endpoint, request, deadline))
+        .unwrap_or(Err(Unavailable("deadline")))
+}
+
+/// [`ask`]'s connect and exchange, every wait cut to what remains of
+/// `deadline`.
+fn exchange(
+    endpoint: &koru_ipc::Endpoint,
+    request: Request,
+    deadline: Instant,
+) -> Result<(String, Response), Unavailable> {
+    let stream = koru_ipc::connect_timed(endpoint, left(deadline)?)
         .map_err(|_| Unavailable("not_running"))?;
     let device_id = greet(&stream, deadline)?;
     koru_ipc::set_timeouts(&stream, Some(left(deadline)?));

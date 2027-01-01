@@ -49,6 +49,7 @@
 //! refusal the peer sends, which is a different sentence and a different layer.
 
 pub mod client;
+pub mod deadline;
 pub mod debug;
 pub mod diagnose;
 pub mod endpoint;
@@ -62,6 +63,7 @@ mod peer;
 mod test_support;
 
 pub use client::{connect, connect_timed, probe, set_timeouts, split};
+pub use deadline::by_deadline;
 pub use endpoint::Endpoint;
 pub use errors::IpcError;
 pub use listener::Listener;
