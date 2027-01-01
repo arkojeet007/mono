@@ -126,7 +126,7 @@ class RootArguments(unittest.TestCase):
             [
                 "build", "--target-dir", str(self.repo / "target"),
                 "-p", "koru-agent", "-p", "koru", "-p", "koru-mcp",
-                "-p", "koru-voice-worker", "-p", "koru-read-worker",
+                "-p", "koru-clip", "-p", "koru-voice-worker", "-p", "koru-read-worker",
                 "--features", "koru-read-worker/recognition",
             ],
             [
@@ -145,7 +145,9 @@ class RootArguments(unittest.TestCase):
     def test_cloud_root_builds_native_bot_session_and_swaps_live_helper(self):
         build = self.repo / "target/debug"
         build.mkdir(parents=True)
-        for name in ("koru", "koru-agent", "koru-mcp", "koru-read-worker",
+        # What the stubbed cargo build would have produced: the isolated root
+        # copies each of these beside its own Agent.
+        for name in ("koru", "koru-agent", "koru-mcp", "koru-clip", "koru-read-worker",
                      "koru-voice-worker", "koru-bot-session"):
             (build / (name + ".exe")).touch()
         result = self.run_launcher("root", ".dev-data\\root-cloud")
@@ -154,7 +156,7 @@ class RootArguments(unittest.TestCase):
             [
                 "build", "--target-dir", str(self.repo / "target"),
                 "-p", "koru-agent", "-p", "koru", "-p", "koru-mcp",
-                "-p", "koru-voice-worker", "-p", "koru-read-worker",
+                "-p", "koru-clip", "-p", "koru-voice-worker", "-p", "koru-read-worker",
                 "--features", "koru-read-worker/recognition",
             ],
             [
@@ -164,7 +166,10 @@ class RootArguments(unittest.TestCase):
             ],
         ])
         out = self.repo / "target/cloud-preview"
-        for name in ("koru.exe", "koru-agent.exe", "koru-bot-session.exe", "koru-voice-worker.exe"):
+        # The web-clip helper too: the Agent registers the browsers' host only
+        # when koru-clip.exe is beside it.
+        for name in ("koru.exe", "koru-agent.exe", "koru-bot-session.exe", "koru-voice-worker.exe",
+                     "koru-clip.exe"):
             self.assertTrue((out / name).is_file(), name)
         for legacy in ("koru-cloud-prepare.ps1", "route.py", "cloud_peer.exe", "agent37.pool"):
             self.assertFalse((out / legacy).exists(), legacy)
