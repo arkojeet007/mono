@@ -76,11 +76,11 @@ impl Writer for Fake {
 fn mac(root: &str) -> Setup {
     Setup {
         platform: Platform::MacOs,
-        root: PathBuf::from(root),
+        root: sample(root),
         explicit_root: true,
         development: true,
-        helper: PathBuf::from("/build/target/debug/koru-clip"),
-        home: Some(PathBuf::from("/Users/someone")),
+        helper: sample("/build/target/debug/koru-clip"),
+        home: Some(sample("/Users/someone")),
         config_home: None,
         asked: true,
         into: None,
@@ -88,7 +88,7 @@ fn mac(root: &str) -> Setup {
 }
 
 fn support(folder: &str) -> PathBuf {
-    PathBuf::from("/Users/someone/Library/Application Support").join(folder)
+    sample("/Users/someone/Library/Application Support").join(folder)
 }
 
 fn mac_browsers() -> Vec<Location> {
@@ -98,10 +98,19 @@ fn mac_browsers() -> Vec<Location> {
         .collect()
 }
 
+/// A browser's pointer file, joined as the product joins it: on Windows the
+/// kept earlier value is named by a hash of the path's bytes, and `/` and `\`
+/// are equal there as paths but not as bytes.
+fn pointer_in(folder: &str) -> Location {
+    Location::File(
+        support(folder)
+            .join("NativeMessagingHosts")
+            .join("do.koru.clip.json"),
+    )
+}
+
 fn chrome_pointer() -> Location {
-    Location::File(support(
-        "Google/Chrome/NativeMessagingHosts/do.koru.clip.json",
-    ))
+    pointer_in("Google/Chrome")
 }
 
 fn manifest(bytes: &[u8]) -> serde_json::Value {
@@ -119,6 +128,23 @@ fn outside(root: &Path, writes: &[Location]) -> Vec<Location> {
         })
         .cloned()
         .collect()
+}
+
+/// A sample path, absolute on the machine running the suite. The samples are
+/// written Unix-style; on Windows they go under `C:\`, because there a path
+/// with no drive is not absolute and the root check rightly refuses it (the
+/// product only ever checks the platform it runs on).
+fn sample(path: &str) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(format!("C:{}", path.replace('/', "\\")))
+    } else {
+        PathBuf::from(path)
+    }
+}
+
+/// A manifest's `path`, as a path, so separators compare as the platform's.
+fn named(json: &serde_json::Value) -> PathBuf {
+    PathBuf::from(json["path"].as_str().expect("the manifest names a path"))
 }
 
 #[test]
@@ -140,16 +166,18 @@ fn the_root_files_are_the_manifest_and_the_launcher() {
     assert_eq!(
         places,
         [
-            Location::File("/tmp/koru root/browser-hosts/do.koru.clip.chromium.json".into()),
-            Location::Launcher("/tmp/koru root/browser-hosts/koru-clip-launcher.sh".into()),
+            Location::File(sample(
+                "/tmp/koru root/browser-hosts/do.koru.clip.chromium.json"
+            )),
+            Location::Launcher(sample("/tmp/koru root/browser-hosts/koru-clip-launcher.sh")),
         ]
     );
     let json = manifest(&entries.root_files[0].1);
     assert_eq!(json["name"], "do.koru.clip");
     assert_eq!(json["type"], "stdio");
     assert_eq!(
-        json["path"],
-        "/tmp/koru root/browser-hosts/koru-clip-launcher.sh"
+        named(&json),
+        sample("/tmp/koru root/browser-hosts/koru-clip-launcher.sh")
     );
     assert_eq!(json["allowed_origins"], serde_json::json!([ORIGIN]));
 }
@@ -189,7 +217,7 @@ fn macos_points_each_browser_folder_at_a_copy_of_the_manifest() {
 fn linux_uses_the_config_folders() {
     let mut setup = mac("/tmp/root");
     setup.platform = Platform::Linux;
-    setup.home = Some("/home/someone".into());
+    setup.home = Some(sample("/home/someone"));
     let at: Vec<_> = entries(&setup)
         .unwrap()
         .pointers
@@ -198,30 +226,30 @@ fn linux_uses_the_config_folders() {
         .collect();
     assert_eq!(
         at[0],
-        Location::File(
-            "/home/someone/.config/google-chrome/NativeMessagingHosts/do.koru.clip.json".into()
-        )
+        Location::File(sample(
+            "/home/someone/.config/google-chrome/NativeMessagingHosts/do.koru.clip.json"
+        ))
     );
-    setup.config_home = Some("/xdg".into());
+    setup.config_home = Some(sample("/xdg"));
     let entries = entries(&setup).unwrap();
     assert_eq!(
         entries.pointers[2].at,
-        Location::File("/xdg/chromium/NativeMessagingHosts/do.koru.clip.json".into())
+        Location::File(sample(
+            "/xdg/chromium/NativeMessagingHosts/do.koru.clip.json"
+        ))
     );
     assert_eq!(
         entries.root_files[1].0,
-        Location::Launcher("/tmp/root/browser-hosts/koru-clip-launcher.sh".into())
+        Location::Launcher(sample("/tmp/root/browser-hosts/koru-clip-launcher.sh"))
     );
 }
 
 #[test]
 fn windows_points_each_browser_key_at_the_manifest_in_the_root() {
-    // `C:\…` is not absolute on the Mac this runs on, so the Windows layout
-    // is checked with a root that is.
     let setup = Setup {
         platform: Platform::Windows,
-        root: PathBuf::from("/c/Koru root"),
-        helper: PathBuf::from("/c/build/koru-clip.exe"),
+        root: sample("/Koru root"),
+        helper: sample("/build/koru-clip.exe"),
         home: None,
         ..mac("/unused")
     };
@@ -328,23 +356,23 @@ fn under_the_flag_only_present_browsers_are_written() {
     assert_eq!(outside, [chrome_pointer()]);
     let json = manifest(fake.get(&chrome_pointer()).unwrap());
     assert_eq!(
-        json["path"],
-        "/tmp/root/browser-hosts/koru-clip-launcher.sh"
+        named(&json),
+        sample("/tmp/root/browser-hosts/koru-clip-launcher.sh")
     );
 }
 
 #[test]
 fn into_restricts_the_registration_to_that_folder() {
     let mut setup = mac("/tmp/root");
-    setup.into = Some("/tmp/test chrome".into());
+    setup.into = Some(sample("/tmp/test chrome"));
     let mut fake = Fake::with(&mac_browsers());
     let report = register(&setup, &mut fake).unwrap();
     assert!(report.failures.is_empty());
     assert_eq!(
         outside(&setup.root, &fake.writes),
-        [Location::File(
-            "/tmp/test chrome/NativeMessagingHosts/do.koru.clip.json".into()
-        )]
+        [Location::File(sample(
+            "/tmp/test chrome/NativeMessagingHosts/do.koru.clip.json"
+        ))]
     );
 }
 
@@ -361,10 +389,10 @@ fn a_relative_into_writes_nothing_rather_than_the_persons_browsers() {
 fn into_on_windows_writes_nothing_rather_than_the_persons_keys() {
     let setup = Setup {
         platform: Platform::Windows,
-        root: PathBuf::from("/c/Koru root"),
-        helper: PathBuf::from("/c/build/koru-clip.exe"),
+        root: sample("/Koru root"),
+        helper: sample("/build/koru-clip.exe"),
         home: None,
-        into: Some("/c/test chrome".into()),
+        into: Some(sample("/test chrome")),
         ..mac("/unused")
     };
     let mut fake = Fake::with(&[
@@ -379,7 +407,7 @@ fn into_on_windows_writes_nothing_rather_than_the_persons_keys() {
 fn into_is_ignored_without_the_flag() {
     let mut setup = mac("/tmp/root");
     setup.asked = false;
-    setup.into = Some("/tmp/test chrome".into());
+    setup.into = Some(sample("/tmp/test chrome"));
     let mut fake = Fake::default();
     assert_eq!(register(&setup, &mut fake), Err(Skipped::NotAsked));
     assert!(fake.writes.is_empty());
@@ -411,7 +439,7 @@ fn restore_removes_a_registration_where_there_was_none() {
     // Nothing kept is left behind; the root's own files stay.
     assert!(fake.values.iter().all(
         |(at, _)| matches!(at, Location::File(path) | Location::Launcher(path)
-                if path.starts_with("/tmp/root") && !path.to_string_lossy().contains("before"))
+                if path.starts_with(sample("/tmp/root")) && !path.to_string_lossy().contains("before"))
     ));
 }
 
@@ -520,7 +548,7 @@ fn the_installed_form_names_the_helper_and_keeps_nothing() {
     assert_eq!(entries.mode, Mode::Installed);
     assert_eq!(entries.root_files.len(), 1);
     let json = manifest(&entries.root_files[0].1);
-    assert_eq!(json["path"], "/build/target/debug/koru-clip");
+    assert_eq!(named(&json), sample("/build/target/debug/koru-clip"));
     assert_eq!(json["allowed_origins"], serde_json::json!(store));
 
     let mut fake = Fake::with(&mac_browsers());
@@ -549,9 +577,7 @@ fn unregister_removes_only_this_builds_registration() {
     let entries = entries_with(&installed, &["chrome-extension://storeid/"]).unwrap();
     let mut fake = Fake::with(&mac_browsers());
     write_entries(&entries, &installed.root, &mut fake);
-    let edge = Location::File(support(
-        "Microsoft Edge/NativeMessagingHosts/do.koru.clip.json",
-    ));
+    let edge = pointer_in("Microsoft Edge");
     fake.set(&edge, b"another channel's manifest");
     let report = remove_entries(&entries, &mut fake);
     // Chrome's and Chromium's pointers, then the manifest they named.
@@ -583,12 +609,7 @@ fn state_reports_each_present_browser() {
     let setup = mac("/tmp/root");
     let mut fake = Fake::with(&mac_browsers()[..2]);
     register(&setup, &mut fake).unwrap();
-    fake.set(
-        &Location::File(support(
-            "Microsoft Edge/NativeMessagingHosts/do.koru.clip.json",
-        )),
-        b"somebody else",
-    );
+    fake.set(&pointer_in("Microsoft Edge"), b"somebody else");
     assert_eq!(
         state(&setup, &fake).unwrap(),
         [
@@ -715,12 +736,10 @@ fn restore_on_disk_puts_back_the_earlier_file() {
 // on Windows.
 
 fn windows_installed() -> Setup {
-    // `C:\…` is not absolute on the Mac this runs on, so the Windows layout
-    // is checked with a root that is, as above.
     Setup {
         platform: Platform::Windows,
-        root: PathBuf::from("/c/Koru"),
-        helper: PathBuf::from("/c/Program Files/Koru/koru-clip.exe"),
+        root: sample("/Koru"),
+        helper: sample("/Program Files/Koru/koru-clip.exe"),
         home: None,
         asked: false,
         explicit_root: false,
@@ -763,7 +782,7 @@ fn windows_install_writes_only_the_hosts_key_under_each_browser_and_the_manifest
         fake.get(&Location::File(chromium_manifest(&setup.root)))
             .unwrap(),
     );
-    assert_eq!(json["path"], "/c/Program Files/Koru/koru-clip.exe");
+    assert_eq!(named(&json), sample("/Program Files/Koru/koru-clip.exe"));
 }
 
 #[test]
@@ -876,8 +895,8 @@ fn the_registry_writer_writes_reads_and_removes_one_default_value() {
 fn nothing_is_registered_without_the_helper_beside_the_build() {
     let windows = Setup {
         platform: Platform::Windows,
-        root: PathBuf::from("/c/Koru"),
-        helper: PathBuf::from("/c/Program Files/Koru/koru-clip.exe"),
+        root: sample("/Koru"),
+        helper: sample("/Program Files/Koru/koru-clip.exe"),
         home: None,
         ..mac("/unused")
     };
